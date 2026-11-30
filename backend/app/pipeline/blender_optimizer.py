@@ -5,7 +5,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .glb_builder import build_textured_showcase_glb
+from .glb_builder import build_mesh_glb
+from .visual_hull import VisualHullMesh
 
 
 @dataclass
@@ -20,15 +21,15 @@ def optimize_and_export_a4(
     *,
     obj_path: Path,
     output_glb: Path,
-    front_texture_path: Path | None = None,
-    accent_hex: str = "#D96B43",
+    visual_hull_mesh: VisualHullMesh | None = None,
     blender_bin: str = "blender",
     max_target_faces: int = 25000,
     max_glb_size_mb: float = 15.0,
 ) -> OptimizationResult:
     """
     IDEF0 A4: Optimizes reconstructed mesh and exports `.glb` via Blender headless
-    when installed, or falls back to the pure-Python glTF 2.0 `.glb` builder.
+    when installed, otherwise serializes the smoothed volumetric Visual Hull mesh
+    into standard glTF 2.0 `.glb`.
     """
     output_glb.parent.mkdir(parents=True, exist_ok=True)
     blender_exe = shutil.which(blender_bin)
@@ -68,14 +69,18 @@ def optimize_and_export_a4(
         except Exception:
             pass
 
-    build_textured_showcase_glb(
-        output_glb=output_glb,
-        front_texture_path=front_texture_path,
-        accent_hex=accent_hex,
-    )
+    if visual_hull_mesh is None:
+        return OptimizationResult(
+            ok=False,
+            glb_path=None,
+            mode_used="none",
+            log="Blender not found and no Visual Hull mesh available.",
+        )
+
+    build_mesh_glb(mesh=visual_hull_mesh, output_glb=output_glb)
     return OptimizationResult(
         ok=True,
         glb_path=output_glb,
-        mode_used="python_glb_fallback",
-        log="Generated optimized glTF 2.0 (.glb) showcase model.",
+        mode_used="visual_hull_glb",
+        log="Exported volumetric 3D glTF 2.0 (.glb) model.",
     )

@@ -11,6 +11,7 @@ import {
   Layers,
   MoveHorizontal,
   Pencil,
+  Server,
   Trash2,
   X,
 } from 'lucide-react';
@@ -37,6 +38,7 @@ const ORBIT_PRESETS: Array<{ id: Exclude<CameraPreset, 'top'>; label: string }> 
 
 interface ViewerScreenProps {
   item: AlbumItem;
+  serverReachable: boolean;
   onBack: () => void;
   onDelete: (id: string) => void;
   onUpdateItem: (
@@ -44,18 +46,22 @@ interface ViewerScreenProps {
     patch: { title: string; note: string; accentHex: string },
   ) => Promise<void> | void;
   onOpenProcessing?: (item: AlbumItem) => void;
+  onReconstruct3D?: (item: AlbumItem) => Promise<void>;
 }
 
 export const ViewerScreen: React.FC<ViewerScreenProps> = ({
   item,
+  serverReachable,
   onBack,
   onDelete,
   onUpdateItem,
   onOpenProcessing,
+  onReconstruct3D,
 }) => {
   const status = resolveItemStatus(item);
   const badge = getStatusBadgeMeta(status);
   const hasRealGlb = Boolean(item.glbUrl);
+  const isSeedProcedural = item.id.startsWith('seed-');
 
   const [displayMode, setDisplayMode] = useState<ViewerDisplayMode>(
     status === 'ready_3d' && hasRealGlb ? '3d' : '2.5d',
@@ -65,6 +71,7 @@ export const ViewerScreen: React.FC<ViewerScreenProps> = ({
   const [webXrSupported, setWebXrSupported] = useState(false);
   const [webXrActive, setWebXrActive] = useState(false);
   const [webXrRequestVersion, setWebXrRequestVersion] = useState(0);
+  const [submitting3d, setSubmitting3d] = useState(false);
 
   const [sheetExpanded, setSheetExpanded] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -128,6 +135,16 @@ export const ViewerScreen: React.FC<ViewerScreenProps> = ({
       setWebXrRequestVersion((v) => v + 1);
     } else {
       setVrStereoMode((v) => !v);
+    }
+  };
+
+  const handleTrigger3D = async () => {
+    if (!onReconstruct3D || submitting3d) return;
+    setSubmitting3d(true);
+    try {
+      await onReconstruct3D(item);
+    } finally {
+      setSubmitting3d(false);
     }
   };
 
@@ -234,6 +251,44 @@ export const ViewerScreen: React.FC<ViewerScreenProps> = ({
             presetVersion={presetVersion}
             onActiveStateChange={handleActiveStateChange}
           />
+        ) : !hasRealGlb && !isSeedProcedural ? (
+          <div className="flex h-full w-full items-center justify-center px-4">
+            <div className="max-w-sm rounded-3xl border border-[#E6DFD5] bg-white p-6 text-center shadow-lg">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FDF0EC] text-[#D96B43]">
+                <Box className="h-7 w-7" aria-hidden="true" />
+              </div>
+              <h2 className="mt-3 text-base font-bold text-[#231E1A]">
+                3D-модель (.glb) ещё не построена
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-[#6E645B]">
+                Эта карточка сохранена как локальная 2.5D-витрина. Чтобы получить объёмную 3D-модель, запустите серверную реконструкцию по вашим ракурсам.
+              </p>
+              <div className="mt-4 flex flex-col gap-2">
+                {serverReachable && onReconstruct3D ? (
+                  <button
+                    type="button"
+                    disabled={submitting3d}
+                    onClick={handleTrigger3D}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-[#D96B43] px-4 py-2 text-xs font-semibold text-white hover:bg-[#C25832] disabled:opacity-60"
+                  >
+                    <Server className="h-4 w-4" aria-hidden="true" />
+                    <span>{submitting3d ? 'Отправка на сервер...' : 'Построить 3D-модель (.glb)'}</span>
+                  </button>
+                ) : (
+                  <p className="rounded-xl bg-[#FAF8F5] px-3 py-2 text-[11px] text-[#8B7F74]">
+                    Подключите локальный сервер 3D-обработки в настройках галереи.
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDisplayMode('2.5d')}
+                  className="inline-flex min-h-[40px] items-center justify-center rounded-2xl bg-[#F3EDE4] px-4 py-2 text-xs font-semibold text-[#231E1A]"
+                >
+                  Вернуться к 2.5D-просмотру
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="h-full w-full overflow-hidden rounded-2xl">
             <ViewerCanvas
@@ -296,10 +351,12 @@ export const ViewerScreen: React.FC<ViewerScreenProps> = ({
             </button>
           </div>
         ) : (
-          <div className="mb-2 flex items-center gap-1.5 rounded-xl bg-white/85 px-3 py-1 text-[11px] font-medium text-[#5E544C] shadow-xs">
-            <MoveHorizontal className="h-3.5 w-3.5 text-[#D96B43]" aria-hidden="true" />
-            <span>Вращайте одним пальцем, масштабируйте двумя</span>
-          </div>
+          (hasRealGlb || isSeedProcedural) && (
+            <div className="mb-2 flex items-center gap-1.5 rounded-xl bg-white/85 px-3 py-1 text-[11px] font-medium text-[#5E544C] shadow-xs">
+              <MoveHorizontal className="h-3.5 w-3.5 text-[#D96B43]" aria-hidden="true" />
+              <span>Вращайте одним пальцем, масштабируйте двумя</span>
+            </div>
+          )
         )}
 
         <section

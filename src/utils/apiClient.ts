@@ -1,13 +1,20 @@
-import type {
-  AlbumItem,
-  QualityIssue,
-  ReconstructionJob,
-  ServerHealthInfo,
-  SupportTicket,
-  SupportTicketCategory,
+import {
+  CAPTURE_STEPS,
+  type AlbumItem,
+  type AuthSession,
+  type CapturedViewFrame,
+  type QualityIssue,
+  type ReconstructionJob,
+  type ServerHealthInfo,
+  type SupportTicket,
+  type SupportTicketCategory,
+  type SupportTicketStatus,
+  type UserProfile,
 } from '../types/album';
 
 const STORAGE_URL_KEY = 'album3d_server_url';
+const AUTH_TOKEN_KEY = 'album3d_auth_token';
+const AUTH_USER_KEY = 'album3d_auth_user';
 
 function getDefaultBaseUrl(): string {
   const envUrl =
@@ -37,6 +44,31 @@ export function setSavedServerUrl(url: string): void {
   }
 }
 
+export function getStoredAuthSession(): AuthSession | null {
+  if (typeof localStorage === 'undefined') return null;
+  const token = localStorage.getItem(AUTH_TOKEN_KEY);
+  const rawUser = localStorage.getItem(AUTH_USER_KEY);
+  if (!token || !rawUser) return null;
+  try {
+    const user = JSON.parse(rawUser) as UserProfile;
+    if (!user?.id || !user?.email) return null;
+    return { accessToken: token, user };
+  } catch {
+    return null;
+  }
+}
+
+export function saveAuthSession(session: AuthSession | null): void {
+  if (typeof localStorage === 'undefined') return;
+  if (!session) {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(AUTH_USER_KEY);
+    return;
+  }
+  localStorage.setItem(AUTH_TOKEN_KEY, session.accessToken);
+  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(session.user));
+}
+
 export function resolveApiAssetUrl(pathOrUrl?: string): string | undefined {
   if (!pathOrUrl) return undefined;
   if (/^(https?:|data:|blob:)/i.test(pathOrUrl)) {
@@ -50,26 +82,129 @@ export function resolveApiAssetUrl(pathOrUrl?: string): string | undefined {
 async function fetchJsonWithTimeout<T>(
   path: string,
   init?: RequestInit,
-  timeoutMs = 4500,
+  timeoutMs = 6000,
 ): Promise<T> {
   const base = getSavedServerUrl();
   const url = `${base}${path}`;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
+  const headers = new Headers(init?.headers);
+  const session = getStoredAuthSession();
+  if (session?.accessToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${session.accessToken}`);
+  }
+
   try {
     const response = await fetch(url, {
       ...init,
+      headers,
       signal: controller.signal,
     });
     if (!response.ok) {
-      const bodyText = await response.text().catch(() => '');
-      throw new Error(bodyText || `HTTP ${response.status}`);
+      let detail = '';
+      try {
+        const errJson = (await response.json()) as { detail?: string };
+        detail = errJson.detail || '';
+      } catch {
+        detail = await response.text().catch(() => '');
+      }
+      throw new Error(detail || `HTTP ${response.status}`);
     }
     return (await response.json()) as T;
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+interface UserDto {
+  id: string;
+  email: string;
+  name: string;
+  role: 'user' | 'support';
+  consent_152fz: boolean;
+  created_at: string;
+}
+
+function mapUserDto(dto: UserDto): UserProfile {
+  return {
+    id: dto.id,
+    email: dto.email,
+    name: dto.name,
+    role: dto.role,
+    consent152fz: Boolean(dto.consent_152fz),
+    createdAt: dto.created_at,
+  };
+}
+
+export async function registerUser(payload: {
+  email: string;
+  password: string;
+  name: string;
+  consent152fz: boolean;
+  supportCode?: string;
+}): Promise<AuthSession> {
+  const res = await fetchJsonWithTimeout<{ access_token: string; user: UserDto }>(
+    '/api/auth/register',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: payload.email,
+        password: payload.password,
+        name: payload.name,
+        consent_152fz: payload.consent152fz,
+        support_code: payload.supportCode || null,
+      }),
+    },
+    8000,
+  );
+  const session: AuthSession = {
+    accessToken: res.access_token,
+    user: mapUserDto(res.user),
+  };
+  saveAuthSession(session);
+  return session;
+}
+
+export async function loginUser(payload: {
+  email: string;
+  password: string;
+}): Promise<AuthSession> {
+  const res = await fetchJsonWithTimeout<{ access_token: string; user: UserDto }>(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    8000,
+  );
+  const session: AuthSession = {
+    accessToken: res.access_token,
+    user: mapUserDto(res.user),
+  };
+  saveAuthSession(session);
+  return session;
+}
+
+export async function fetchCurrentUser(): Promise<UserProfile | null> {
+  if (!getStoredAuthSession()) return null;
+  try {
+    const dto = await fetchJsonWithTimeout<UserDto>('/api/auth/me', undefined, 3500);
+    const user = mapUserDto(dto);
+    const existing = getStoredAuthSession();
+    if (existing) {
+      saveAuthSession({ accessToken: existing.accessToken, user });
+    }
+    return user;
+  } catch {
+    return null;
+  }
+}
+
+export function logoutUser(): void {
+  saveAuthSession(null);
 }
 
 export async function checkServerHealth(): Promise<ServerHealthInfo> {
@@ -82,6 +217,8 @@ export async function checkServerHealth(): Promise<ServerHealthInfo> {
       active_job_id: string | null;
       pipeline_mode: string;
       gpu_available: boolean;
+      cutout_engine?: string;
+      reconstruction_engine?: string;
     }>('/api/health', undefined, 2800);
 
     return {
@@ -92,6 +229,8 @@ export async function checkServerHealth(): Promise<ServerHealthInfo> {
       activeJobId: data.active_job_id ?? null,
       pipelineMode: data.pipeline_mode ?? 'unknown',
       gpuAvailable: Boolean(data.gpu_available),
+      cutoutEngine: data.cutout_engine,
+      reconstructionEngine: data.reconstruction_engine,
       checkedAt,
     };
   } catch {
@@ -108,6 +247,101 @@ export async function checkServerHealth(): Promise<ServerHealthInfo> {
   }
 }
 
+export async function requestServerCutout(
+  frames: CapturedViewFrame[],
+): Promise<CapturedViewFrame[]> {
+  const form = new FormData();
+  for (let i = 0; i < frames.length; i++) {
+    const blob = await dataUrlToBlob(frames[i].dataUrl);
+    form.append('frames', blob, `raw_${String(i).padStart(2, '0')}.png`);
+  }
+  const res = await fetchJsonWithTimeout<{ count: number; frames: string[] }>(
+    '/api/cutout',
+    {
+      method: 'POST',
+      body: form,
+    },
+    45000,
+  );
+  if (!res.frames || res.frames.length !== frames.length) {
+    throw new Error('Сервер вернул неполный набор вырезанных кадров');
+  }
+  return frames.map((frame, idx) => ({
+    ...frame,
+    dataUrl: res.frames[idx] || frame.dataUrl,
+  }));
+}
+
+interface BackendItemDto {
+  id: string;
+  user_id?: string | null;
+  title: string;
+  note: string;
+  accent_hex: string;
+  source: AlbumItem['source'];
+  status: AlbumItem['status'];
+  glb_url?: string | null;
+  cover_url?: string | null;
+  views?: Array<{
+    step_index: number;
+    short_label: string;
+    yaw_deg: number;
+    tilt_deg: number;
+    url: string;
+  }>;
+  job_id?: string | null;
+  quality_issues?: QualityIssue[];
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchServerItems(): Promise<AlbumItem[] | null> {
+  try {
+    const list = await fetchJsonWithTimeout<BackendItemDto[]>('/api/items', undefined, 5000);
+    return list
+      .filter((dto) => Boolean(dto.glb_url || (dto.views && dto.views.length > 0)))
+      .map((dto) => {
+        const mappedViews: CapturedViewFrame[] =
+          dto.views && dto.views.length > 0
+            ? dto.views.map((v) => ({
+                stepIndex: v.step_index,
+                shortLabel: v.short_label,
+                yawDeg: v.yaw_deg,
+                tiltDeg: v.tilt_deg,
+                dataUrl: resolveApiAssetUrl(v.url) || v.url,
+              }))
+            : CAPTURE_STEPS.map((s) => ({
+                stepIndex: s.index,
+                shortLabel: s.shortLabel,
+                yawDeg: s.yawDeg,
+                tiltDeg: s.tiltDeg,
+                dataUrl: resolveApiAssetUrl(dto.cover_url ?? undefined) || '',
+              }));
+
+        return {
+          id: dto.id,
+          ownerId: dto.user_id ?? undefined,
+          title: dto.title,
+          note: dto.note,
+          createdAt: dto.created_at,
+          updatedAt: dto.updated_at,
+          coverUrl: resolveApiAssetUrl(dto.cover_url ?? undefined) || mappedViews[0]?.dataUrl || '',
+          views: mappedViews,
+          source: dto.source,
+          accentHex: dto.accent_hex,
+          status: dto.status,
+          glbUrl: resolveApiAssetUrl(dto.glb_url ?? undefined),
+          jobId: dto.job_id ?? undefined,
+          qualityIssues: dto.quality_issues ?? [],
+          syncedWithServer: true,
+          serverCutoutApplied: Boolean(dto.views && dto.views.length > 0),
+        };
+      });
+  } catch {
+    return null;
+  }
+}
+
 interface BackendJobDto {
   id: string;
   item_id: string;
@@ -116,6 +350,7 @@ interface BackendJobDto {
   queue_position: number;
   stage_label: string;
   glb_url?: string | null;
+  cutout_urls?: string[];
   issues?: QualityIssue[];
   error_message?: string | null;
   updated_at: string;
@@ -130,6 +365,7 @@ function mapJobDto(dto: BackendJobDto): ReconstructionJob {
     queuePosition: dto.queue_position,
     stageLabel: dto.stage_label,
     glbUrl: resolveApiAssetUrl(dto.glb_url ?? undefined),
+    cutoutUrls: (dto.cutout_urls ?? []).map((u) => resolveApiAssetUrl(u) || u),
     issues: dto.issues ?? [],
     errorMessage: dto.error_message ?? undefined,
     updatedAt: dto.updated_at,
@@ -172,7 +408,7 @@ export async function submitReconstructionJob(params: {
       method: 'POST',
       body: form,
     },
-    30000,
+    60000,
   );
   return {
     job: mapJobDto(res.job),
@@ -218,12 +454,15 @@ export async function syncDeleteItemOnServer(itemId: string): Promise<boolean> {
 
 interface SupportTicketDto {
   id: string;
+  user_id?: string | null;
+  user_email?: string | null;
+  user_name?: string | null;
   subject: string;
   category: SupportTicketCategory;
   message: string;
   item_id?: string | null;
   item_title?: string | null;
-  status: SupportTicket['status'];
+  status: SupportTicketStatus;
   response?: string | null;
   created_at: string;
   updated_at: string;
@@ -232,6 +471,9 @@ interface SupportTicketDto {
 function mapTicketDto(dto: SupportTicketDto): SupportTicket {
   return {
     id: dto.id,
+    userId: dto.user_id ?? undefined,
+    userEmail: dto.user_email ?? undefined,
+    userName: dto.user_name ?? undefined,
     subject: dto.subject,
     category: dto.category,
     message: dto.message,
@@ -273,6 +515,25 @@ export async function submitSupportTicketToServer(payload: {
         item_title: payload.itemTitle ?? null,
       }),
     });
+    return mapTicketDto(dto);
+  } catch {
+    return null;
+  }
+}
+
+export async function respondSupportTicketOnServer(
+  ticketId: string,
+  payload: { status: SupportTicketStatus; response: string },
+): Promise<SupportTicket | null> {
+  try {
+    const dto = await fetchJsonWithTimeout<SupportTicketDto>(
+      `/api/support/${encodeURIComponent(ticketId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
     return mapTicketDto(dto);
   } catch {
     return null;

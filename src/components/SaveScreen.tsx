@@ -7,6 +7,7 @@ import {
   Eraser,
   Layers,
   Server,
+  Sparkles,
 } from 'lucide-react';
 import {
   PODIUM_THEMES,
@@ -15,6 +16,7 @@ import {
   type CapturedViewFrame,
   type ServerHealthInfo,
 } from '../types/album';
+import { requestServerCutout } from '../utils/apiClient';
 import { removeBackgroundToTransparentPng } from '../utils/backgroundRemoval';
 
 export type SaveTargetMode = 'local_25d' | 'server_3d';
@@ -27,9 +29,11 @@ interface SaveScreenProps {
     title: string;
     note: string;
     views: CapturedViewFrame[];
+    rawViews: CapturedViewFrame[];
     coverUrl: string;
     accentHex: string;
     targetMode: SaveTargetMode;
+    serverCutoutApplied: boolean;
   }) => void;
 }
 
@@ -44,34 +48,52 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
   const [accentHex, setAccentHex] = useState(draft.accentHex ?? PODIUM_THEMES[0].hex);
   const [formError, setFormError] = useState('');
   const [targetMode, setTargetMode] = useState<SaveTargetMode>(
-    serverHealth.reachable && (draft.source === 'video' || draft.source === 'photos' || draft.source === 'camera')
-      ? 'server_3d'
-      : 'local_25d',
+    serverHealth.reachable ? 'server_3d' : 'local_25d',
   );
 
   const shouldAutoCutout = draft.source !== 'demo';
   const [cutoutFrames, setCutoutFrames] = useState<CapturedViewFrame[]>(draft.frames);
   const [isRemovingBg, setIsRemovingBg] = useState(shouldAutoCutout);
-  const [bgRemovedCount, setBgRemovedCount] = useState(0);
+  const [bgStatusText, setBgStatusText] = useState('Подготовка ракурсов...');
+  const [serverCutoutApplied, setServerCutoutApplied] = useState(false);
   const [sensitivity, setSensitivity] = useState(28);
   const [keepOriginalBg, setKeepOriginalBg] = useState(false);
+  const [forceLocalCutout, setForceLocalCutout] = useState(false);
 
-  // Automatic in-browser background removal to transparent alpha PNGs for all 9 frames
   useEffect(() => {
     let cancelled = false;
 
     if (keepOriginalBg || !shouldAutoCutout) {
       setCutoutFrames(draft.frames);
+      setServerCutoutApplied(false);
       setIsRemovingBg(false);
       return;
     }
 
-    async function processBackgroundRemoval() {
+    async function processCutout() {
       setIsRemovingBg(true);
-      setBgRemovedCount(0);
+      setServerCutoutApplied(false);
+
+      // Prefer real server-side OpenCV GrabCut / rembg segmentation when server is reachable
+      if (serverHealth.reachable && !forceLocalCutout) {
+        setBgStatusText('Серверная обрезка фона (OpenCV GrabCut / rembg)...');
+        try {
+          const serverCleaned = await requestServerCutout(draft.frames);
+          if (cancelled) return;
+          setCutoutFrames(serverCleaned);
+          setServerCutoutApplied(true);
+          setIsRemovingBg(false);
+          return;
+        } catch {
+          if (cancelled) return;
+          // Graceful fallback to local browser cutout
+        }
+      }
 
       const processed: CapturedViewFrame[] = [];
       for (let i = 0; i < draft.frames.length; i++) {
+        if (cancelled) return;
+        setBgStatusText(`Локальное вырезание фона: ${i + 1}/${draft.frames.length}`);
         const frame = draft.frames[i];
         const transparentUrl = await removeBackgroundToTransparentPng(
           frame.dataUrl,
@@ -82,18 +104,19 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
           ...frame,
           dataUrl: transparentUrl,
         });
-        setBgRemovedCount(i + 1);
       }
 
       if (!cancelled) {
         setCutoutFrames(processed);
+        setServerCutoutApplied(false);
         setIsRemovingBg(false);
       }
     }
 
-    processBackgroundRemoval().catch(() => {
+    processCutout().catch(() => {
       if (!cancelled) {
         setCutoutFrames(draft.frames);
+        setServerCutoutApplied(false);
         setIsRemovingBg(false);
       }
     });
@@ -101,7 +124,7 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [draft.frames, sensitivity, keepOriginalBg, shouldAutoCutout]);
+  }, [draft.frames, sensitivity, keepOriginalBg, shouldAutoCutout, serverHealth.reachable, forceLocalCutout]);
 
   const frontCutout = cutoutFrames[0]?.dataUrl || draft.coverUrl;
   const podium = getPodiumTheme(accentHex);
@@ -117,9 +140,11 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
       title: title.trim(),
       note: note.trim(),
       views: cutoutFrames,
+      rawViews: draft.frames,
       coverUrl: frontCutout,
       accentHex,
       targetMode,
+      serverCutoutApplied,
     });
   };
 
@@ -145,8 +170,10 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
           </h1>
           <p className="text-xs text-[#6E645B]">
             {isRemovingBg
-              ? `Автоматическое вырезание фона: ${bgRemovedCount}/${draft.frames.length}`
-              : 'Ракурсы подготовлены для витрины'}
+              ? bgStatusText
+              : serverCutoutApplied
+                ? 'Фон вырезан на сервере (OpenCV GrabCut / rembg)'
+                : 'Ракурсы подготовлены'}
           </p>
         </div>
       </header>
@@ -156,7 +183,6 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
           onSubmit={handleSubmit}
           className="space-y-5 rounded-2xl bg-white p-5 shadow-[0_6px_24px_rgba(35,30,26,0.06)] sm:p-6"
         >
-          {/* Quality remarks summary if any */}
           {issues.length > 0 && (
             <div className="rounded-2xl border border-[#E6D4B8] bg-[#FCF7EE] p-3.5 text-xs text-[#5E544C]">
               <div className="flex items-center gap-2 font-semibold text-[#231E1A]">
@@ -181,11 +207,7 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
                   className="h-full w-full object-contain drop-shadow-[0_8px_14px_rgba(35,30,26,0.18)]"
                 />
               </div>
-              <svg
-                viewBox="0 0 240 48"
-                className="-mt-8 h-10 w-44"
-                aria-hidden="true"
-              >
+              <svg viewBox="0 0 240 48" className="-mt-8 h-10 w-44" aria-hidden="true">
                 <ellipse cx="120" cy="30" rx="108" ry="15" fill="#E6DDD1" />
                 <path
                   d="M 24 15 L 24 25 A 96 14 0 0 0 216 25 L 216 15 Z"
@@ -215,24 +237,38 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
 
             {shouldAutoCutout && (
               <div className="space-y-2 border-t border-[#E6DFD5] pt-2.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <label htmlFor="cutout-sensitivity" className="font-medium text-[#5E544C]">
-                    Точность вырезания фона
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setKeepOriginalBg((v) => !v)}
-                    className={`inline-flex min-h-[32px] items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                      keepOriginalBg
-                        ? 'bg-[#231E1A] text-white'
-                        : 'bg-white text-[#5E544C] hover:bg-[#EFE8DE]'
-                    }`}
-                  >
-                    <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{keepOriginalBg ? 'Вернуть авто-вырезание' : 'Оставить исходный фон'}</span>
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[#5E544C]">
+                    <Sparkles className="h-3.5 w-3.5 text-[#D96B43]" aria-hidden="true" />
+                    {serverCutoutApplied
+                      ? 'Серверная сегментация (GrabCut)'
+                      : 'Браузерная обрезка фона'}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {serverHealth.reachable && !keepOriginalBg && (
+                      <button
+                        type="button"
+                        onClick={() => setForceLocalCutout((v) => !v)}
+                        className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-[#5E544C] hover:bg-[#EFE8DE]"
+                      >
+                        {forceLocalCutout ? 'Использовать серверный вырез' : 'Ручная настройка'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setKeepOriginalBg((v) => !v)}
+                      className={`inline-flex min-h-[32px] items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                        keepOriginalBg
+                          ? 'bg-[#231E1A] text-white'
+                          : 'bg-white text-[#5E544C] hover:bg-[#EFE8DE]'
+                      }`}
+                    >
+                      <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{keepOriginalBg ? 'Вернуть обрезку' : 'Исходный фон'}</span>
+                    </button>
+                  </div>
                 </div>
-                {!keepOriginalBg && (
+                {!keepOriginalBg && (!serverCutoutApplied || forceLocalCutout) && (
                   <input
                     id="cutout-sensitivity"
                     type="range"
@@ -311,7 +347,6 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
             </div>
           </div>
 
-          {/* Processing target selector: Local 2.5D vs 3D Reconstruction */}
           <div>
             <span className="block text-sm font-semibold text-[#231E1A]">
               Режим сохранения и сборки
@@ -330,7 +365,7 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
                 <div>
                   <div className="text-xs font-bold text-[#231E1A]">Локальный 2.5D</div>
                   <div className="mt-0.5 text-[11px] text-[#6E645B]">
-                    Мгновенно сохраняется в браузере (работает офлайн).
+                    Быстрое сохранение 9 ракурсов на устройстве (офлайн).
                   </div>
                 </div>
               </button>
@@ -351,12 +386,12 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
                 )}
                 <div>
                   <div className="text-xs font-bold text-[#231E1A]">
-                    {serverHealth.reachable ? '3D-модель (Сервер GPU)' : '3D-конвейер (Демо)'}
+                    {serverHealth.reachable ? '3D-модель GLB (Сервер)' : '3D-конвейер (Демо)'}
                   </div>
                   <div className="mt-0.5 text-[11px] text-[#6E645B]">
                     {serverHealth.reachable
-                      ? 'Отправка в однопоточную очередь (A1→A4) для сборки .glb.'
-                      : 'Сервер отключён: покажет этапы конвейера и откроет 3D-сцену.'}
+                      ? 'Обрезка GrabCut + объёмная 3D-реконструкция (Visual Hull / Meshroom) в .glb.'
+                      : 'Сервер отключён: покажет этапы конвейера в демо-режиме.'}
                   </div>
                 </div>
               </button>
@@ -381,7 +416,7 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
             {isRemovingBg
               ? 'Вырезаем фон...'
               : targetMode === 'server_3d'
-                ? 'Запустить 3D-обработку и сохранить'
+                ? 'Отправить на 3D-сборку и сохранить'
                 : 'Сохранить в альбом'}
           </button>
         </form>

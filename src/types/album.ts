@@ -176,14 +176,27 @@ export function getPodiumTheme(accentHex?: string): PodiumTheme {
   return PODIUM_THEMES.find((t) => t.hex.toLowerCase() === accentHex?.toLowerCase()) ?? PODIUM_THEMES[0];
 }
 
+export interface UserProfile {
+  id: string;
+  email: string;
+  name: string;
+  role: 'user' | 'support';
+  consent152fz: boolean;
+  createdAt: string;
+}
+
+export interface AuthSession {
+  accessToken: string;
+  user: UserProfile;
+}
+
 export interface CapturedViewFrame {
   stepIndex: number;
   shortLabel: string;
   yawDeg: number;
   tiltDeg: number;
-  /** Lossless high-resolution PNG DataURL (with transparent alpha cutout) */
+  /** Transparent PNG DataURL or server storage URL */
   dataUrl: string;
-  /** Optional Laplacian sharpness metric computed at capture/upload time */
   sharpness?: number;
 }
 
@@ -208,13 +221,9 @@ export interface CapturedDraft {
   coverUrl: string;
   source: CaptureSource;
   accentHex?: string;
-  /** Optional original video file for backend 3D reconstruction (IDEF3 J1) */
   rawVideoFile?: File;
-  /** Optional original multi-angle photo files for backend 3D reconstruction */
   rawPhotoFiles?: File[];
-  /** Pre-computed client quality assessment */
   qualityReport?: QualityReport;
-  /** Optional preset title derived from filename */
   suggestedTitle?: string;
 }
 
@@ -226,6 +235,7 @@ export interface ReconstructionJob {
   queuePosition: number;
   stageLabel: string;
   glbUrl?: string;
+  cutoutUrls?: string[];
   issues: QualityIssue[];
   errorMessage?: string;
   updatedAt: string;
@@ -234,6 +244,7 @@ export interface ReconstructionJob {
 
 export interface AlbumItem {
   id: string;
+  ownerId?: string;
   title: string;
   note: string;
   createdAt: string;
@@ -244,20 +255,14 @@ export interface AlbumItem {
   views: CapturedViewFrame[];
   source: CaptureSource;
   accentHex?: string;
-  /** Processing & 3D availability status */
   status?: ModelStatus;
-  /** URL of reconstructed .glb model when ready */
   glbUrl?: string;
-  /** Linked backend job id if currently processing or processed */
   jobId?: string;
-  /** Active pipeline stage label while processing */
   pipelineStage?: PipelineStage;
-  /** Progress 0..100 while processing */
   processingProgress?: number;
-  /** Capture quality remarks returned by A1/A2 */
   qualityIssues?: QualityIssue[];
-  /** True when item was synced with backend */
   syncedWithServer?: boolean;
+  serverCutoutApplied?: boolean;
 }
 
 export type SupportTicketCategory =
@@ -270,6 +275,9 @@ export type SupportTicketStatus = 'open' | 'in_progress' | 'resolved';
 
 export interface SupportTicket {
   id: string;
+  userId?: string;
+  userEmail?: string;
+  userName?: string;
   subject: string;
   category: SupportTicketCategory;
   message: string;
@@ -290,6 +298,8 @@ export interface ServerHealthInfo {
   activeJobId: string | null;
   pipelineMode: string;
   gpuAvailable: boolean;
+  cutoutEngine?: string;
+  reconstructionEngine?: string;
   checkedAt: string;
 }
 

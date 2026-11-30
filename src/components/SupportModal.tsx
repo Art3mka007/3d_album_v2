@@ -5,6 +5,7 @@ import {
   LifeBuoy,
   MessageSquarePlus,
   Send,
+  Shield,
   X,
 } from 'lucide-react';
 import type {
@@ -12,6 +13,7 @@ import type {
   SupportTicket,
   SupportTicketCategory,
   SupportTicketStatus,
+  UserProfile,
 } from '../types/album';
 import { formatRussianDate } from '../utils/albumStorage';
 
@@ -19,6 +21,7 @@ interface SupportModalProps {
   isOpen: boolean;
   items: AlbumItem[];
   tickets: SupportTicket[];
+  currentUser: UserProfile | null;
   serverReachable: boolean;
   onClose: () => void;
   onSubmitTicket: (payload: {
@@ -28,6 +31,10 @@ interface SupportModalProps {
     itemId?: string;
     itemTitle?: string;
   }) => Promise<void>;
+  onSpecialistRespond?: (
+    ticketId: string,
+    payload: { status: SupportTicketStatus; response: string },
+  ) => Promise<void>;
 }
 
 const CATEGORY_OPTIONS: Array<{ value: SupportTicketCategory; label: string }> = [
@@ -65,11 +72,14 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   isOpen,
   items,
   tickets,
+  currentUser,
   serverReachable,
   onClose,
   onSubmitTicket,
+  onSpecialistRespond,
 }) => {
-  const [tab, setTab] = useState<'create' | 'list'>('create');
+  const isSpecialist = currentUser?.role === 'support';
+  const [tab, setTab] = useState<'create' | 'list' | 'specialist'>('create');
   const [subject, setSubject] = useState('');
   const [category, setCategory] = useState<SupportTicketCategory>('capture_quality');
   const [selectedItemId, setSelectedItemId] = useState('');
@@ -77,6 +87,9 @@ export const SupportModal: React.FC<SupportModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [justSubmitted, setJustSubmitted] = useState(false);
+
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyStatuses, setReplyStatuses] = useState<Record<string, SupportTicketStatus>>({});
 
   if (!isOpen) return null;
 
@@ -135,7 +148,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
               </h2>
               <p className="text-xs text-[#6E645B]">
                 {serverReachable
-                  ? 'Заявка отправляется специалисту на сервер (IDEF0 A6)'
+                  ? 'Заявка сохраняется на сервере и отправляется специалисту (IDEF0 A6)'
                   : 'Автономный режим — заявка сохраняется локально'}
               </p>
             </div>
@@ -152,7 +165,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
         </div>
 
         {/* Tabs */}
-        <div className="flex gap-2 border-b border-[#E6DFD5] bg-white px-5 py-2.5">
+        <div className="flex flex-wrap gap-2 border-b border-[#E6DFD5] bg-white px-5 py-2.5">
           <button
             type="button"
             onClick={() => {
@@ -180,8 +193,22 @@ export const SupportModal: React.FC<SupportModalProps> = ({
             }`}
           >
             <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Мои обращения ({tickets.length})</span>
+            <span>Обращения ({tickets.length})</span>
           </button>
+          {isSpecialist && (
+            <button
+              type="button"
+              onClick={() => setTab('specialist')}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                tab === 'specialist'
+                  ? 'bg-[#6F8B58] text-white'
+                  : 'bg-[#EEF5E9] text-[#3F5A2B] hover:bg-[#E1EED8]'
+              }`}
+            >
+              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Кабинет специалиста</span>
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-5">
@@ -276,7 +303,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                 <span>{submitting ? 'Отправка...' : 'Отправить заявку'}</span>
               </button>
             </form>
-          ) : (
+          ) : tab === 'list' ? (
             <div className="space-y-3">
               {justSubmitted && (
                 <div className="flex items-center gap-2 rounded-2xl border border-[#CFE0C2] bg-[#EEF5E9] p-3 text-xs font-semibold text-[#3F5A2B]">
@@ -318,6 +345,70 @@ export const SupportModal: React.FC<SupportModalProps> = ({
                           <span>{ticket.response}</span>
                         </div>
                       )}
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {tickets.length === 0 ? (
+                <div className="rounded-2xl bg-white p-6 text-center text-sm text-[#6E645B]">
+                  Входящих обращений пока нет.
+                </div>
+              ) : (
+                tickets.map((ticket) => {
+                  const draftReply = replyDrafts[ticket.id] ?? ticket.response ?? '';
+                  const draftStatus = replyStatuses[ticket.id] ?? ticket.status;
+                  return (
+                    <article
+                      key={ticket.id}
+                      className="space-y-2.5 rounded-2xl border border-[#E6DFD5] bg-white p-4 shadow-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-[#231E1A]">{ticket.subject}</h3>
+                          <p className="text-[11px] text-[#6E645B]">
+                            От: {ticket.userName || 'Гость'} ({ticket.userEmail || 'локально'})
+                          </p>
+                        </div>
+                        <select
+                          value={draftStatus}
+                          onChange={(e) =>
+                            setReplyStatuses((prev) => ({
+                              ...prev,
+                              [ticket.id]: e.target.value as SupportTicketStatus,
+                            }))
+                          }
+                          className="rounded-lg border border-[#E6DFD5] bg-[#FAF8F5] px-2 py-1 text-xs font-semibold text-[#231E1A]"
+                        >
+                          <option value="open">Принята</option>
+                          <option value="in_progress">В работе</option>
+                          <option value="resolved">Решена</option>
+                        </select>
+                      </div>
+                      <p className="text-xs text-[#574E46]">{ticket.message}</p>
+                      <textarea
+                        rows={2}
+                        value={draftReply}
+                        onChange={(e) =>
+                          setReplyDrafts((prev) => ({ ...prev, [ticket.id]: e.target.value }))
+                        }
+                        placeholder="Введите ответ специалиста..."
+                        className="w-full rounded-xl border border-[#E6DFD5] bg-[#FAF8F5] px-3 py-2 text-xs text-[#231E1A] focus:border-[#6F8B58] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSpecialistRespond?.(ticket.id, {
+                            status: draftStatus,
+                            response: draftReply,
+                          })
+                        }
+                        className="min-h-[36px] rounded-xl bg-[#6F8B58] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#5B7547]"
+                      >
+                        Сохранить ответ (A63)
+                      </button>
                     </article>
                   );
                 })

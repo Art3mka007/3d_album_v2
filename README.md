@@ -2,33 +2,30 @@
 
 Веб-приложение (PWA) для оцифровки, каталогизации и интерактивного просмотра памятных вещей с локальным сервером фотограмметрии под 1 GPU.
 
-## Архитектура проекта
+## Ключевые возможности
 
-- **Frontend (`src/`)**: React + TypeScript + Vite + Tailwind CSS + Three.js (`GLTFLoader` + `WebXR`).
-  - **Автономный локальный режим (IndexedDB + 2.5D-витрина)**: работает без запущенного сервера (включая статический хостинг на Vercel и офлайн-режим PWA).
-  - **Режимы добавления объекта (IDEF3)**: пошаговая съёмка по экранным подсказкам (9 ракурсов), загрузка готового видео (`MP4`/`MOV`/`WebM`) или серии фотографий с клиентской оценкой резкости и замечаниями к съёмке.
-  - **Просмотрщик**: переключение **2.5D / 3D (`.glb`)**, поддержка **WebXR / VR** и гироскопа, редактирование названия, описания и оттенка подиума.
-  - **Поддержка (IDEF0 A6)**: форма отправки обращений и просмотр статуса заявок.
-- **Backend (`backend/`)**: FastAPI + SQLite (или PostgreSQL) + локальное файловое хранилище + строго **однопоточная FIFO-очередь** (`SingleGpuWorker`) для запуска 1 задачи реконструкции в момент времени.
-  - `A1` (`frame_extractor.py`) — извлечение кадров через FFmpeg (с fallback на OpenCV) и проверка присутствия объекта.
-  - `A2` (`quality_filter.py`) — фильтрация смазанных кадров (дисперсия Лапласиана в OpenCV), нормализация и генерация `dataset_passport.json`.
-  - `A3` (`photogrammetry.py`) — запуск Docker-контейнера `alicevision/meshroom` на GPU (или встроенный proxy-режим для проверки без GPU).
-  - `A4` (`blender_optimizer.py` + `scripts/blender_optimize.py`) — headless-оптимизация сетки и экспорт `.glb` в Blender (или генерация валидного `.glb` через `glb_builder.py` при отсутствии Blender).
+- **Регистрация и серверный профиль (152-ФЗ)**: регистрация/вход по email и паролю (JWT), изоляция личных карточек и обращений в поддержку, роль специалиста поддержки (`SUPPORT_INVITE_CODE`) и автономный гостевой fallback на `IndexedDB`.
+- **Режимы добавления объекта (IDEF3)**: пошаговая съёмка по экранным подсказкам (9 ракурсов), загрузка видео (`MP4`/`MOV`/`WebM`) или серии фотографий с оценкой резкости и замечаниями к съёмке.
+- **Серверная сегментация фона и 3D-реконструкция (IDEF0 A1–A4)**:
+  - `A1`: извлечение кадров через FFmpeg (с fallback на OpenCV) и проверка присутствия объекта.
+  - `A2`: фильтрация по резкости OpenCV + **серверная обрезка фона** (`OpenCV GrabCut` с CIE Lab и краевой/центральной сегментацией, либо нейросетевой `rembg`, если установлен) + `dataset_passport.json`.
+  - `A3`: запуск Docker-контейнера `alicevision/meshroom` на NVIDIA GPU **или** объёмная 3D-реконструкция **Visual Hull (Shape-from-Silhouette)** по многоракурсным силуэтам с проекционным запеканием цветов.
+  - `A4`: headless-оптимизация в Blender (очистка, децимация, проверка размера) или экспорт гладкого объёмного меша в `.glb` (`glTF 2.0`).
+- **Просмотрщик**: переключение **2.5D-витрина / 3D `.glb`**, поддержка **WebXR / VR**, гироскоп и редактирование названия/описания/подиума карточки.
+- **Поддержка (IDEF0 A6)**: форма отправки обращений, кабинет специалиста поддержки в UI и опциональная отправка уведомлений на Email (SMTP) и в Telegram через `.env`.
 
 ---
 
 ## Быстрый запуск (Docker Compose)
 
-Подходит для домашнего или локального сервера средней мощности (1 GPU):
-
 ```bash
 docker compose up --build -d
 ```
 
-- Фронтенд (через Nginx proxy к API): `http://localhost:8080`
+- Фронтенд: `http://localhost:8080`
 - FastAPI Backend и Swagger UI: `http://localhost:8000/docs`
 
-Для использования PostgreSQL вместо встроенной SQLite:
+С PostgreSQL вместо встроенной SQLite:
 
 ```bash
 DATABASE_URL="postgresql://album:album_password@postgres:5432/album3d" docker compose --profile postgres up --build -d
@@ -42,31 +39,24 @@ DATABASE_URL="postgresql://album:album_password@postgres:5432/album3d" docker co
 
 ```bash
 cd backend
-python -m venv .venv
-# Windows: .venv\Scripts\activate | Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-Запуск тестов бэкенда:
+Настройка уведомлений поддержки (опционально) — скопируйте `backend/.env.example` в `backend/.env` и заполните `SMTP_*` / `SUPPORT_NOTIFY_EMAIL` или `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
+
+Тесты бэкенда:
 
 ```bash
 cd backend
-pytest
+pytest -v
 ```
 
 ### 2. Фронтенд (Node.js 20+ / 22+)
 
 ```bash
 npm install
-npm run dev
-```
-
-Проверка типов и продакшен-сборка:
-
-```bash
 npm run lint
 npm run build
+npm run dev
 ```
-
-В `vite.config.ts` уже настроен dev-прокси `/api` и `/storage` на `http://localhost:8000`. Если бэкенд запущен на другом адресе в локальной сети, укажите его в `.env` (`VITE_API_URL=http://192.168.1.50:8000`) или прямо в UI через кнопку статуса сервера в шапке приложения.

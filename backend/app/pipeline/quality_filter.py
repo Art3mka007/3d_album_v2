@@ -7,11 +7,14 @@ from typing import Any
 
 import cv2
 
+from .background_cutout import process_file_background_cutout
+
 
 @dataclass
 class QualityFilterResult:
     ok: bool
     prepared_frames: list[Path] = field(default_factory=list)
+    cutout_frames: list[Path] = field(default_factory=list)
     passport_path: Path | None = None
     average_sharpness: float = 0.0
     issues: list[dict[str, Any]] = field(default_factory=list)
@@ -26,25 +29,32 @@ def filter_and_normalize_a2(
     *,
     frame_paths: list[Path],
     prepared_dir: Path,
-    min_sharpness_variance: float = 28.0,
+    cutout_dir: Path | None = None,
+    min_sharpness_variance: float = 24.0,
     min_required_frames: int = 6,
     max_dim: int = 1024,
 ) -> QualityFilterResult:
     """
     IDEF0 A2: Score sharpness via OpenCV Laplacian variance, reject blurry frames,
-    normalize image resolution, and write `dataset_passport.json`.
+    normalize image resolution, perform server-side background segmentation (GrabCut / rembg),
+    and write `dataset_passport.json`.
     """
     prepared_dir.mkdir(parents=True, exist_ok=True)
+    resolved_cutout_dir = cutout_dir or (prepared_dir.parent / "cutouts")
+    resolved_cutout_dir.mkdir(parents=True, exist_ok=True)
+
     accepted: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     scores: list[float] = []
+    cutout_paths: list[Path] = []
 
-    for idx, src_path in enumerate(frame_paths):
-        img = cv2.imread(str(src_path))
+    for src_path in frame_paths:
+        img = cv2.imread(str(src_path), cv2.IMREAD_UNCHANGED)
         if img is None:
             continue
 
-        sharpness = round(compute_laplacian_variance(img), 2)
+        bgr = img[:, :, :3] if (img.ndim == 3 and img.shape[2] == 4) else img
+        sharpness = round(compute_laplacian_variance(bgr), 2)
         scores.append(sharpness)
 
         if sharpness < min_sharpness_variance:
@@ -58,13 +68,20 @@ def filter_and_normalize_a2(
             new_h = max(64, int(round(h * scale)))
             img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
-        out_name = f"view_{len(accepted):04d}.png"
+        idx = len(accepted)
+        out_name = f"view_{idx:04d}.png"
         out_path = prepared_dir / out_name
         cv2.imwrite(str(out_path), img)
+
+        cutout_path = resolved_cutout_dir / out_name
+        process_file_background_cutout(out_path, cutout_path, output_size=768)
+        cutout_paths.append(cutout_path)
+
         accepted.append(
             {
-                "index": len(accepted),
+                "index": idx,
                 "file": out_name,
+                "cutout_file": str(cutout_path),
                 "source": src_path.name,
                 "width": int(img.shape[1]),
                 "height": int(img.shape[0]),
@@ -102,6 +119,7 @@ def filter_and_normalize_a2(
         return QualityFilterResult(
             ok=False,
             prepared_frames=prepared_paths,
+            cutout_frames=cutout_paths,
             passport_path=passport_path,
             average_sharpness=avg_sharpness,
             issues=issues,
@@ -110,6 +128,7 @@ def filter_and_normalize_a2(
     return QualityFilterResult(
         ok=True,
         prepared_frames=prepared_paths,
+        cutout_frames=cutout_paths,
         passport_path=passport_path,
         average_sharpness=avg_sharpness,
         issues=[],

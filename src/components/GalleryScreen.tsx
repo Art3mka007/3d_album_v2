@@ -5,10 +5,11 @@ import {
   Plus,
   Search,
   Server,
+  User,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { AlbumItem, ServerHealthInfo } from '../types/album';
+import type { AlbumItem, ServerHealthInfo, UserProfile } from '../types/album';
 import {
   formatRussianCount,
   formatRussianDate,
@@ -23,12 +24,14 @@ interface GalleryScreenProps {
   totalCount: number;
   searchQuery: string;
   serverHealth: ServerHealthInfo;
+  currentUser: UserProfile | null;
   openTicketCount: number;
   onSearchChange: (value: string) => void;
   onSelectItem: (item: AlbumItem) => void;
   onOpenCapture: () => void;
   onOpenSupport: () => void;
   onOpenServerStatus: () => void;
+  onOpenAuth: () => void;
 }
 
 export const GalleryScreen: React.FC<GalleryScreenProps> = ({
@@ -36,12 +39,14 @@ export const GalleryScreen: React.FC<GalleryScreenProps> = ({
   totalCount,
   searchQuery,
   serverHealth,
+  currentUser,
   openTicketCount,
   onSearchChange,
   onSelectItem,
   onOpenCapture,
   onOpenSupport,
   onOpenServerStatus,
+  onOpenAuth,
 }) => {
   const hasSearch = searchQuery.trim().length > 0;
 
@@ -62,6 +67,20 @@ export const GalleryScreen: React.FC<GalleryScreenProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              data-testid="auth-open-btn"
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                currentUser
+                  ? 'border-[#231E1A] bg-[#231E1A] text-white hover:bg-[#3A322C]'
+                  : 'border-[#E6DFD5] bg-white text-[#231E1A] hover:bg-[#F3EDE4]'
+              }`}
+            >
+              <User className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{currentUser ? currentUser.name : 'Войти'}</span>
+            </button>
+
             <button
               type="button"
               onClick={onOpenServerStatus}
@@ -89,9 +108,9 @@ export const GalleryScreen: React.FC<GalleryScreenProps> = ({
               className="relative inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl border border-[#E6DFD5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#231E1A] shadow-xs transition-colors hover:bg-[#F3EDE4]"
             >
               <LifeBuoy className="h-3.5 w-3.5 text-[#D96B43]" aria-hidden="true" />
-              <span>Поддержка</span>
+              <span className="hidden sm:inline">Поддержка</span>
               {openTicketCount > 0 && (
-                <span className="ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D96B43] px-1 text-[10px] font-bold text-white tabular-nums">
+                <span className="ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#D96B43] px-1 text-[10px] font-bold tabular-nums text-white">
                   {openTicketCount}
                 </span>
               )}
@@ -181,7 +200,6 @@ export const GalleryScreen: React.FC<GalleryScreenProps> = ({
                   className="group flex flex-col overflow-hidden rounded-2xl border border-[#EFE8DE] bg-white text-left shadow-[0_4px_18px_rgba(35,30,26,0.06)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_10px_28px_rgba(35,30,26,0.09)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D96B43]"
                 >
                   <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-gradient-to-b from-[#F5EFE6] to-[#EAE0D2]">
-                    {/* Card status badge */}
                     <span
                       className={`absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold shadow-xs ${badge.bgClass} ${badge.textClass}`}
                     >

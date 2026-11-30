@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, get_settings
 from .db import Database
-from .routes import health, items, jobs, support
+from .routes import auth, health, items, jobs, support
 from .worker import SingleGpuWorker
 
 
@@ -28,8 +28,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title=settings.app_name,
-        version="1.0.0",
-        description="Локальный сервер конвейера фотограмметрии и хранения 3D-Альбома (1 GPU, FIFO-очередь).",
+        version="2.0.0",
+        description=(
+            "Сервер 3D-Альбома: регистрация (152-ФЗ), серверная сегментация фона (OpenCV GrabCut/rembg), "
+            "однопоточная очередь 1 GPU (Visual Hull 3D / Meshroom -> .glb) и поддержка."
+        ),
         lifespan=lifespan,
     )
 
@@ -46,6 +49,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     )
 
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.include_router(jobs.router)
     app.include_router(items.router)
     app.include_router(support.router)

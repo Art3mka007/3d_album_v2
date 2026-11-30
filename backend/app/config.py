@@ -1,8 +1,24 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
+
+
+def _resolve_jwt_secret() -> str:
+    env_secret = os.getenv("JWT_SECRET", "").strip()
+    if env_secret:
+        return env_secret
+    secret_file = Path("./data/.jwt_secret").resolve()
+    secret_file.parent.mkdir(parents=True, exist_ok=True)
+    if secret_file.exists():
+        stored = secret_file.read_text(encoding="utf-8").strip()
+        if stored:
+            return stored
+    generated = secrets.token_urlsafe(48)
+    secret_file.write_text(generated, encoding="utf-8")
+    return generated
 
 
 @dataclass(frozen=True)
@@ -19,19 +35,34 @@ class Settings:
         if origin.strip()
     )
 
+    # Auth / 152-FZ profile settings
+    jwt_secret: str = _resolve_jwt_secret()
+    token_ttl_hours: int = int(os.getenv("TOKEN_TTL_HOURS", "168"))
+    support_invite_code: str = os.getenv("SUPPORT_INVITE_CODE", "STANKIN-SUPPORT")
+
+    # Optional support notifications (Email SMTP / Telegram)
+    smtp_host: str = os.getenv("SMTP_HOST", "")
+    smtp_port: int = int(os.getenv("SMTP_PORT", "465"))
+    smtp_user: str = os.getenv("SMTP_USER", "")
+    smtp_password: str = os.getenv("SMTP_PASSWORD", "")
+    support_notify_email: str = os.getenv("SUPPORT_NOTIFY_EMAIL", "")
+    telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    telegram_chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "")
+
     # A1 / A2 thresholds
     min_frames_for_3d: int = int(os.getenv("MIN_FRAMES_FOR_3D", "6"))
     min_video_duration_sec: float = float(os.getenv("MIN_VIDEO_DURATION_SEC", "2.0"))
-    laplacian_min_variance: float = float(os.getenv("LAPLACIAN_MIN_VARIANCE", "28.0"))
+    laplacian_min_variance: float = float(os.getenv("LAPLACIAN_MIN_VARIANCE", "24.0"))
     normalized_max_dim: int = int(os.getenv("NORMALIZED_MAX_DIM", "1024"))
 
-    # A3 Meshroom Docker
+    # A3 Meshroom Docker / Visual Hull
     meshroom_docker_image: str = os.getenv(
         "MESHROOM_DOCKER_IMAGE",
         "alicevision/meshroom:2023.3.0-av3.2.0-centos7-cuda11.3.1",
     )
     meshroom_use_gpu: bool = os.getenv("MESHROOM_USE_GPU", "true").lower() in ("1", "true", "yes")
     meshroom_timeout_sec: int = int(os.getenv("MESHROOM_TIMEOUT_SEC", "1800"))
+    visual_hull_resolution: int = int(os.getenv("VISUAL_HULL_RESOLUTION", "48"))
 
     # A4 Blender headless
     blender_bin: str = os.getenv("BLENDER_BIN", "blender")

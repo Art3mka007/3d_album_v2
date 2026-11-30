@@ -12,12 +12,14 @@ from .pipeline.blender_optimizer import optimize_and_export_a4
 from .pipeline.frame_extractor import extract_frames_a1
 from .pipeline.photogrammetry import is_docker_available, run_meshroom_a3
 from .pipeline.quality_filter import filter_and_normalize_a2
+from .pipeline.visual_hull import STANDARD_9_ANGLES
 
 
 @dataclass(frozen=True)
 class QueuedTask:
     job_id: str
     item_id: str
+    user_id: str | None
     accent_hex: str
     work_dir: Path
 
@@ -110,19 +112,22 @@ class SingleGpuWorker:
                 self._queue.task_done()
 
     def process_job_sync(self, task: QueuedTask) -> None:
-        """Executes A1 -> A2 -> A3 -> A4 -> A5 sequentially for one job."""
+        """Executes A1 -> A2 (with server cutout) -> A3 (Meshroom / Visual Hull 3D) -> A4 -> A5."""
         raw_dir = task.work_dir / "raw"
         extracted_dir = task.work_dir / "extracted"
         prepared_dir = task.work_dir / "prepared"
+        cutout_dir = task.work_dir / "cutouts"
         meshroom_dir = task.work_dir / "meshroom"
         models_dir = self.settings.storage_dir / "models"
         models_dir.mkdir(parents=True, exist_ok=True)
+        item_views_dir = self.settings.storage_dir / "items" / task.item_id / "views"
+        item_views_dir.mkdir(parents=True, exist_ok=True)
 
         # A1: Frame extraction & object presence
         self.db.update_job(
             task.job_id,
             stage="extracting_frames",
-            progress=20,
+            progress=18,
             stage_label="A1: Извлечение и проверка кадров (FFmpeg)...",
         )
         a1 = extract_frames_a1(
@@ -135,7 +140,7 @@ class SingleGpuWorker:
             self.db.update_job(
                 task.job_id,
                 stage="needs_reshoot",
-                progress=20,
+                progress=18,
                 stage_label="Замечания к исходной съёмке (этап A1)",
                 issues=a1.issues,
                 error_message="Недостаточно пригодных кадров для 3D-реконструкции.",
@@ -147,16 +152,17 @@ class SingleGpuWorker:
             )
             return
 
-        # A2: OpenCV sharpness filtering & dataset passport
+        # A2: OpenCV sharpness filtering + server-side foreground cutout (GrabCut / rembg)
         self.db.update_job(
             task.job_id,
             stage="filtering_quality",
             progress=42,
-            stage_label="A2: Фильтрация смазанных кадров (OpenCV)...",
+            stage_label="A2: Серверная обрезка фона и контроль резкости (OpenCV)...",
         )
         a2 = filter_and_normalize_a2(
             frame_paths=a1.frame_paths,
             prepared_dir=prepared_dir,
+            cutout_dir=cutout_dir,
             min_sharpness_variance=self.settings.laplacian_min_variance,
             min_required_frames=self.settings.min_frames_for_3d,
             max_dim=self.settings.normalized_max_dim,
@@ -177,47 +183,62 @@ class SingleGpuWorker:
             )
             return
 
-        # A3: Photogrammetry (Meshroom Docker GPU or fallback proxy)
+        # Publish up to 9 evenly sampled server-cutout views for crisp 2.5D showcase & sync
+        published_views, cutout_urls = _publish_cutout_views(
+            cutout_paths=a2.cutout_frames,
+            dest_dir=item_views_dir,
+            item_id=task.item_id,
+        )
+
+        # A3: 3D Reconstruction (Meshroom GPU Docker or Multi-View Visual Hull 3D)
         self.db.update_job(
             task.job_id,
             stage="reconstructing",
             progress=68,
-            stage_label="A3: Фотограмметрическая реконструкция (Meshroom)...",
+            stage_label="A3: Объёмная 3D-реконструкция (Meshroom / Visual Hull)...",
+            cutout_urls=cutout_urls,
         )
         a3 = run_meshroom_a3(
             prepared_dir=prepared_dir,
+            cutout_frames=a2.cutout_frames,
             meshroom_out_dir=meshroom_dir,
             pipeline_mode=self.settings.pipeline_mode,
             docker_image=self.settings.meshroom_docker_image,
             use_gpu=self.settings.meshroom_use_gpu,
             timeout_sec=self.settings.meshroom_timeout_sec,
+            visual_hull_resolution=self.settings.visual_hull_resolution,
         )
         if not a3.ok or a3.obj_path is None:
             self.db.update_job(
                 task.job_id,
                 stage="failed",
                 progress=68,
-                stage_label="Ошибка фотограмметрии (этап A3)",
-                error_message=a3.log or "Meshroom не смог построить 3D-сетку.",
+                stage_label="Ошибка 3D-реконструкции (этап A3)",
+                cutout_urls=cutout_urls,
+                error_message=a3.log or "Не удалось построить 3D-сетку.",
             )
-            self.db.update_item_pipeline_result(task.item_id, status="needs_reshoot")
+            self.db.update_item_pipeline_result(
+                task.item_id,
+                status="needs_reshoot",
+                cover_url=cutout_urls[0] if cutout_urls else None,
+                views=published_views,
+            )
             return
 
-        # A4: Blender headless optimization & .glb export
+        # A4: Blender headless optimization / glTF 2.0 .glb export
         self.db.update_job(
             task.job_id,
             stage="optimizing_glb",
             progress=88,
-            stage_label="A4: Оптимизация сетки и экспорт .glb (Blender)...",
+            stage_label="A4: Оптимизация сетки и экспорт .glb...",
+            cutout_urls=cutout_urls,
         )
         glb_filename = f"{task.item_id}.glb"
         output_glb = models_dir / glb_filename
-        front_frame = a2.prepared_frames[0] if a2.prepared_frames else None
         a4 = optimize_and_export_a4(
             obj_path=a3.obj_path,
             output_glb=output_glb,
-            front_texture_path=front_frame,
-            accent_hex=task.accent_hex,
+            visual_hull_mesh=a3.visual_hull_mesh,
             blender_bin=self.settings.blender_bin,
             max_target_faces=self.settings.max_target_faces,
             max_glb_size_mb=self.settings.max_glb_size_mb,
@@ -228,27 +249,78 @@ class SingleGpuWorker:
                 stage="failed",
                 progress=88,
                 stage_label="Ошибка оптимизации GLB (этап A4)",
+                cutout_urls=cutout_urls,
                 error_message=a4.log or "Не удалось экспортировать .glb.",
             )
-            self.db.update_item_pipeline_result(task.item_id, status="needs_reshoot")
+            self.db.update_item_pipeline_result(
+                task.item_id,
+                status="needs_reshoot",
+                cover_url=cutout_urls[0] if cutout_urls else None,
+                views=published_views,
+            )
             return
 
-        # A5: Persist final GLB URL & mark item ready
+        # A5: Persist final GLB URL + server-cutout views & mark item ready
         glb_url = f"/storage/models/{glb_filename}"
         self.db.update_item_pipeline_result(
             task.item_id,
             status="ready_3d",
             glb_url=glb_url,
+            cover_url=cutout_urls[0] if cutout_urls else None,
+            views=published_views,
             quality_issues=[],
         )
         self.db.update_job(
             task.job_id,
             stage="completed",
             progress=100,
-            stage_label="Готово: 3D-модель GLB сохранена в альбоме",
+            stage_label="Готово: 3D-модель GLB и вырезанные ракурсы сохранены",
             glb_url=glb_url,
+            cutout_urls=cutout_urls,
             issues=[],
         )
+
+
+def _publish_cutout_views(
+    *,
+    cutout_paths: list[Path],
+    dest_dir: Path,
+    item_id: str,
+) -> tuple[list[dict], list[str]]:
+    if not cutout_paths:
+        return [], []
+
+    n = len(cutout_paths)
+    views_meta: list[dict] = []
+    urls: list[str] = []
+
+    if n == 9:
+        selected = cutout_paths
+    else:
+        selected = [
+            cutout_paths[min(n - 1, int(round((i / 8.0) * (n - 1))))]
+            for i in range(9)
+        ]
+
+    for idx, src in enumerate(selected):
+        out_name = f"view_{idx:02d}.png"
+        dst = dest_dir / out_name
+        shutil.copy2(src, dst)
+        url = f"/storage/items/{item_id}/views/{out_name}"
+        yaw, tilt = STANDARD_9_ANGLES[idx]
+        short_label = "Сверху" if idx == 8 else f"{int(yaw)}°"
+        views_meta.append(
+            {
+                "step_index": idx,
+                "short_label": short_label,
+                "yaw_deg": int(yaw),
+                "tilt_deg": int(tilt),
+                "url": url,
+            }
+        )
+        urls.append(url)
+
+    return views_meta, urls
 
 
 def detect_gpu_available(settings: Settings) -> bool:

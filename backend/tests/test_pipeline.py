@@ -4,27 +4,53 @@ import json
 import struct
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
+from fastapi import HTTPException
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.auth import decode_access_token
 from app.config import Settings
 from app.db import Database
+from app.main import create_app
+from app.pipeline.background_cutout import segment_foreground_rgba
 from app.pipeline.frame_extractor import extract_frames_a1
-from app.pipeline.glb_builder import build_textured_showcase_glb
+from app.pipeline.glb_builder import build_mesh_glb
 from app.pipeline.quality_filter import filter_and_normalize_a2
+from app.pipeline.visual_hull import reconstruct_visual_hull_mesh
+from app.routes.auth import login, register
+from app.routes.items import list_items, patch_item
+from app.routes.support import create_support_ticket, list_support_tickets, update_support_ticket
+from app.schemas import (
+    ItemPatchRequest,
+    LoginRequest,
+    RegisterRequest,
+    SupportTicketCreateRequest,
+    SupportTicketPatchRequest,
+)
 from app.worker import QueuedTask, SingleGpuWorker
 
 
-def _make_sharp_image(path: Path, seed: int = 0) -> None:
-    img = np.full((256, 256, 3), 235, dtype=np.uint8)
-    cv2.rectangle(img, (48 + seed, 48), (208, 208), (67, 107, 217), -1)
-    cv2.circle(img, (128, 128), 36, (30, 30, 30), 4)
-    cv2.line(img, (60, 128), (196, 128), (255, 255, 255), 3)
+def _make_object_photo(path: Path, radius: int = 62) -> None:
+    """Draws a textured warm-colored mug-like object on a wooden tabletop background."""
+    img = np.full((256, 256, 3), (188, 200, 212), dtype=np.uint8)
+    for y in range(0, 256, 12):
+        cv2.line(img, (0, y), (255, y), (176, 189, 202), 1)
+    cv2.circle(img, (128, 128), radius, (67, 107, 217), -1)
+    cv2.rectangle(
+        img,
+        (128 - radius // 2, 128 - radius // 2),
+        (128 + radius // 2, 128 + radius // 2),
+        (45, 70, 180),
+        -1,
+    )
+    cv2.circle(img, (128, 128), 18, (30, 30, 30), 3)
     cv2.imwrite(str(path), img)
 
 
@@ -35,11 +61,44 @@ def _make_blurry_image(path: Path) -> None:
     cv2.imwrite(str(path), blurred)
 
 
+def test_server_background_cutout_and_visual_hull_glb(tmp_path: Path) -> None:
+    cutout_paths: list[Path] = []
+    for i in range(9):
+        raw_path = tmp_path / f"raw_{i}.png"
+        _make_object_photo(raw_path, radius=58)
+        bgr = cv2.imread(str(raw_path))
+        bgra = segment_foreground_rgba(bgr, output_size=256)
+        assert bgra[4, 4, 3] == 0
+        assert bgra[128, 128, 3] > 200
+        out_cutout = tmp_path / f"cutout_{i}.png"
+        cv2.imwrite(str(out_cutout), bgra)
+        cutout_paths.append(out_cutout)
+
+    mesh = reconstruct_visual_hull_mesh(cutout_paths, grid_res=28)
+    assert len(mesh.positions) > 100
+    assert len(mesh.indices) > 100
+
+    glb_out = tmp_path / "visual_hull.glb"
+    build_mesh_glb(mesh=mesh, output_glb=glb_out)
+    raw = glb_out.read_bytes()
+
+    magic, version, total_len = struct.unpack_from("<III", raw, 0)
+    assert magic == 0x46546C67
+    assert version == 2
+    assert total_len == len(raw)
+
+    json_len, json_type = struct.unpack_from("<II", raw, 12)
+    assert json_type == 0x4E4F534A
+    gltf_json = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
+    attrs = gltf_json["meshes"][0]["primitives"][0]["attributes"]
+    assert "POSITION" in attrs and "NORMAL" in attrs and "COLOR_0" in attrs
+
+
 def test_a1_a2_rejects_insufficient_or_blurry_frames(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
     for i in range(3):
-        _make_sharp_image(raw_dir / f"img_{i}.png", seed=i)
+        _make_object_photo(raw_dir / f"img_{i}.png")
 
     a1 = extract_frames_a1(
         raw_dir=raw_dir,
@@ -58,7 +117,7 @@ def test_a1_a2_rejects_insufficient_or_blurry_frames(tmp_path: Path) -> None:
     a2 = filter_and_normalize_a2(
         frame_paths=blurry_paths,
         prepared_dir=tmp_path / "prepared",
-        min_sharpness_variance=28.0,
+        min_sharpness_variance=24.0,
         min_required_frames=6,
     )
     assert not a2.ok
@@ -66,78 +125,128 @@ def test_a1_a2_rejects_insufficient_or_blurry_frames(tmp_path: Path) -> None:
     assert a2.passport_path and a2.passport_path.exists()
 
 
-def test_glb_builder_produces_valid_gltf2_binary(tmp_path: Path) -> None:
-    tex = tmp_path / "front.png"
-    _make_sharp_image(tex)
-    glb_out = tmp_path / "model.glb"
-
-    build_textured_showcase_glb(output_glb=glb_out, front_texture_path=tex, accent_hex="#D96B43")
-    raw = glb_out.read_bytes()
-
-    magic, version, total_len = struct.unpack_from("<III", raw, 0)
-    assert magic == 0x46546C67  # b"glTF"
-    assert version == 2
-    assert total_len == len(raw)
-
-    json_len, json_type = struct.unpack_from("<II", raw, 12)
-    assert json_type == 0x4E4F534A  # b"JSON"
-    gltf_json = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
-    assert gltf_json["asset"]["version"] == "2.0"
-    assert len(gltf_json["images"]) == 1
-
-
-def test_single_gpu_worker_end_to_end_and_support_db(tmp_path: Path) -> None:
+def test_auth_isolation_and_full_pipeline(tmp_path: Path) -> None:
     storage_dir = tmp_path / "storage"
-    db_path = tmp_path / "test.db"
+    db_path = tmp_path / "api_test.db"
     settings = Settings(
-        pipeline_mode="demo_glb",
+        pipeline_mode="auto",
         database_url=f"sqlite:///{db_path}",
         storage_dir=storage_dir,
+        jwt_secret="test-secret-key",
+        support_invite_code="TEST-SUP",
         min_frames_for_3d=6,
+        visual_hull_resolution=24,
     )
-    db = Database(settings.database_url)
-    worker = SingleGpuWorker(settings=settings, db=db)
+    app = create_app(settings)
+    fake_req = SimpleNamespace(app=app)
+    db: Database = app.state.db
+    worker: SingleGpuWorker = app.state.worker
 
-    work_dir = storage_dir / "jobs" / "job-1"
+    # 1. Registration requires 152-FZ consent
+    with pytest.raises(HTTPException) as exc:
+        register(
+            RegisterRequest(
+                email="user@example.com",
+                password="password123",
+                name="Артём",
+                consent_152fz=False,
+            ),
+            fake_req,  # type: ignore[arg-type]
+        )
+    assert exc.value.status_code == 400
+
+    # 2. Register user, second user, and support specialist
+    reg_user = register(
+        RegisterRequest(
+            email="user@example.com",
+            password="password123",
+            name="Артём",
+            consent_152fz=True,
+        ),
+        fake_req,  # type: ignore[arg-type]
+    )
+    payload = decode_access_token(reg_user.access_token, settings.jwt_secret)
+    assert payload is not None and payload["sub"] == reg_user.user.id
+
+    login_res = login(LoginRequest(email="user@example.com", password="password123"), fake_req)  # type: ignore[arg-type]
+    assert login_res.user.email == "user@example.com"
+
+    reg_other = register(
+        RegisterRequest(
+            email="other@example.com",
+            password="password123",
+            name="Николай",
+            consent_152fz=True,
+        ),
+        fake_req,  # type: ignore[arg-type]
+    )
+    reg_sup = register(
+        RegisterRequest(
+            email="support@example.com",
+            password="password123",
+            name="Специалист",
+            consent_152fz=True,
+            support_code="TEST-SUP",
+        ),
+        fake_req,  # type: ignore[arg-type]
+    )
+    assert reg_sup.user.role == "support"
+
+    user_row = db.get_user_by_id(reg_user.user.id)
+    other_row = db.get_user_by_id(reg_other.user.id)
+    sup_row = db.get_user_by_id(reg_sup.user.id)
+
+    # 3. Full worker job A1->A4->A5
+    work_dir = storage_dir / "jobs" / "job-u1"
     raw_dir = work_dir / "raw"
     raw_dir.mkdir(parents=True)
     for i in range(6):
-        _make_sharp_image(raw_dir / f"shot_{i}.png", seed=i * 2)
+        _make_object_photo(raw_dir / f"shot_{i}.png")
 
     db.upsert_item(
-        item_id="item-1",
-        title="Тестовая кружка",
-        note="Описание",
+        item_id="item-u1",
+        user_id=reg_user.user.id,
+        title="Моя ваза",
+        note="Тест",
         accent_hex="#D96B43",
         source="photos",
         status="processing",
-        job_id="job-1",
+        job_id="job-u1",
     )
-    db.create_job(job_id="job-1", item_id="item-1", work_dir=str(work_dir), queue_position=1)
-
+    db.create_job(job_id="job-u1", item_id="item-u1", work_dir=str(work_dir), queue_position=1, user_id=reg_user.user.id)
     worker.process_job_sync(
-        QueuedTask(job_id="job-1", item_id="item-1", accent_hex="#D96B43", work_dir=work_dir)
+        QueuedTask(job_id="job-u1", item_id="item-u1", user_id=reg_user.user.id, accent_hex="#D96B43", work_dir=work_dir)
     )
 
-    job = db.get_job("job-1")
-    item = db.get_item("item-1")
-    assert job is not None and job["stage"] == "completed"
-    assert job["progress"] == 100
-    assert item is not None and item["status"] == "ready_3d"
-    assert (storage_dir / "models" / "item-1.glb").exists()
+    owner_items = list_items(fake_req, user=user_row)  # type: ignore[arg-type]
+    other_items = list_items(fake_req, user=other_row)  # type: ignore[arg-type]
+    assert len(owner_items) == 1
+    assert owner_items[0].status == "ready_3d"
+    assert len(owner_items[0].views) == 9
+    assert len(other_items) == 0
 
-    # Verify item update & support ticket persistence
-    updated = db.update_item_metadata("item-1", title="Новое название", note="Новое описание")
-    assert updated is not None and updated["title"] == "Новое название"
+    patched = patch_item("item-u1", ItemPatchRequest(title="Новая ваза"), fake_req, user=user_row)  # type: ignore[arg-type]
+    assert patched.title == "Новая ваза"
 
-    ticket = db.create_support_ticket(
-        ticket_id="tkt-1",
-        subject="Проверка поддержки",
-        category="other",
-        message="Тестовое обращение",
-        item_id="item-1",
-        item_title="Новое название",
+    # 4. Support ticket isolation + specialist reply
+    ticket = create_support_ticket(
+        SupportTicketCreateRequest(
+            subject="Вопрос по VR",
+            category="viewer_vr",
+            message="Как открыть модель в VR?",
+            item_id="item-u1",
+            item_title="Новая ваза",
+        ),
+        fake_req,  # type: ignore[arg-type]
+        user=user_row,
     )
-    assert ticket["status"] == "open"
-    resolved = db.update_support_ticket("tkt-1", status="resolved", response="Готово")
-    assert resolved is not None and resolved["status"] == "resolved"
+    assert len(list_support_tickets(fake_req, user=other_row)) == 0  # type: ignore[arg-type]
+    assert len(list_support_tickets(fake_req, user=sup_row)) == 1  # type: ignore[arg-type]
+
+    resolved = update_support_ticket(
+        ticket.id,
+        SupportTicketPatchRequest(status="resolved", response="Нажмите кнопку VR в просмотрщике."),
+        fake_req,  # type: ignore[arg-type]
+        user=sup_row,
+    )
+    assert resolved.status == "resolved"

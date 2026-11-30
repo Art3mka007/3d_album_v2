@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, X } from 'lucide-react';
 import { AddObjectModal } from './components/AddObjectModal';
+import { AuthModal } from './components/AuthModal';
 import { CaptureScreen } from './components/CaptureScreen';
 import { GalleryScreen } from './components/GalleryScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -17,12 +18,15 @@ import { ViewerScreen } from './components/ViewerScreen';
 import type {
   AlbumItem,
   AppScreen,
+  AuthSession,
   CapturedDraft,
   CapturedViewFrame,
   ReconstructionJob,
   ServerHealthInfo,
   SupportTicket,
   SupportTicketCategory,
+  SupportTicketStatus,
+  UserProfile,
 } from './types/album';
 import {
   SEED_TEMPLATES,
@@ -33,8 +37,13 @@ import {
 } from './utils/albumStorage';
 import {
   checkServerHealth,
+  fetchCurrentUser,
   fetchJobStatus,
+  fetchServerItems,
   fetchSupportTicketsFromServer,
+  getStoredAuthSession,
+  logoutUser,
+  respondSupportTicketOnServer,
   submitReconstructionJob,
   submitSupportTicketToServer,
   syncDeleteItemOnServer,
@@ -68,7 +77,7 @@ const DEMO_PIPELINE_STAGES: Array<{
 }> = [
   { stage: 'extracting_frames', progress: 22, label: 'A1: Извлечение и проверка кадров...' },
   { stage: 'filtering_quality', progress: 46, label: 'A2: Фильтрация резкости OpenCV...' },
-  { stage: 'reconstructing', progress: 74, label: 'A3: Фотограмметрия Meshroom (GPU)...' },
+  { stage: 'reconstructing', progress: 74, label: 'A3: Фотограмметрия Meshroom / Visual Hull...' },
   { stage: 'optimizing_glb', progress: 92, label: 'A4: Оптимизация сетки и экспорт .glb...' },
   { stage: 'completed', progress: 100, label: 'Модель готова к просмотру!' },
 ];
@@ -85,23 +94,53 @@ export default function App() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(
+    () => getStoredAuthSession()?.user ?? null,
+  );
   const [serverHealth, setServerHealth] = useState<ServerHealthInfo>(DEFAULT_HEALTH);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [jobsById, setJobsById] = useState<Record<string, ReconstructionJob>>({});
   const [activeProcessingItemId, setActiveProcessingItemId] = useState<string | null>(null);
   const [readyToast, setReadyToast] = useState<{ itemId: string; title: string } | null>(null);
 
+  const syncFromServer = useCallback(async () => {
+    const [verifiedUser, serverItems, serverTickets] = await Promise.all([
+      fetchCurrentUser(),
+      fetchServerItems(),
+      fetchSupportTicketsFromServer(),
+    ]);
+    if (verifiedUser) {
+      setCurrentUser(verifiedUser);
+    }
+    if (serverItems && serverItems.length > 0) {
+      setItems((prev) => {
+        const byId = new Map<string, AlbumItem>();
+        for (const item of prev) {
+          byId.set(item.id, item);
+        }
+        for (const srv of serverItems) {
+          const existing = byId.get(srv.id);
+          byId.set(srv.id, existing ? { ...existing, ...srv } : srv);
+        }
+        return Array.from(byId.values()).sort((a, b) =>
+          b.createdAt.localeCompare(a.createdAt),
+        );
+      });
+    }
+    if (serverTickets) {
+      setTickets(serverTickets);
+    }
+  }, []);
+
   const refreshHealth = useCallback(async () => {
     const info = await checkServerHealth();
     setServerHealth(info);
     if (info.reachable) {
-      const serverTickets = await fetchSupportTicketsFromServer();
-      if (serverTickets) {
-        setTickets(serverTickets);
-      }
+      await syncFromServer();
     }
-  }, []);
+  }, [syncFromServer]);
 
   // Load items & tickets from IndexedDB; check backend health
   useEffect(() => {
@@ -196,10 +235,25 @@ export default function App() {
                     : remoteJob.stage === 'needs_reshoot' || remoteJob.stage === 'failed'
                       ? 'needs_reshoot'
                       : 'processing';
+
+                // Upgrade 2.5D frames with server-cleaned GrabCut/rembg transparent PNGs
+                let upgradedViews = item.views;
+                let upgradedCover = item.coverUrl;
+                if (remoteJob.cutoutUrls && remoteJob.cutoutUrls.length > 0) {
+                  upgradedViews = item.views.map((v, idx) => ({
+                    ...v,
+                    dataUrl: remoteJob.cutoutUrls![idx] ?? v.dataUrl,
+                  }));
+                  upgradedCover = remoteJob.cutoutUrls[0] || upgradedCover;
+                }
+
                 const nextItem: AlbumItem = {
                   ...item,
                   status: nextStatus,
                   glbUrl: remoteJob.glbUrl ?? item.glbUrl,
+                  views: upgradedViews,
+                  coverUrl: upgradedCover,
+                  serverCutoutApplied: Boolean(remoteJob.cutoutUrls?.length) || item.serverCutoutApplied,
                   pipelineStage: remoteJob.stage,
                   processingProgress: remoteJob.progress,
                   qualityIssues:
@@ -247,7 +301,6 @@ export default function App() {
     [tickets],
   );
 
-  // Trigger getUserMedia directly inside user's click handler
   const handleStartGuidedCapture = () => {
     setAddModalOpen(false);
     if (
@@ -276,9 +329,11 @@ export default function App() {
     title: string;
     note: string;
     views: CapturedViewFrame[];
+    rawViews: CapturedViewFrame[];
     coverUrl: string;
     accentHex: string;
     targetMode: SaveTargetMode;
+    serverCutoutApplied: boolean;
   }) => {
     if (!draft) return;
 
@@ -296,6 +351,7 @@ export default function App() {
         status: 'local_25d',
         qualityIssues: draft.qualityReport?.issues,
       });
+      newItem.serverCutoutApplied = form.serverCutoutApplied;
       setItems((prev) => [newItem, ...prev]);
       await dbPutItem(newItem);
       setDraft(null);
@@ -303,7 +359,6 @@ export default function App() {
       return;
     }
 
-    // Server 3D reconstruction (with automatic demo pipeline simulation if offline)
     if (serverHealth.reachable) {
       try {
         const { job } = await submitReconstructionJob({
@@ -314,7 +369,8 @@ export default function App() {
           source: draft.source,
           videoFile: draft.rawVideoFile,
           photoFiles: draft.rawPhotoFiles,
-          frameDataUrls: form.views.map((v) => v.dataUrl),
+          // Send raw unmangled frames so server GrabCut + Visual Hull runs at full fidelity
+          frameDataUrls: form.rawViews.map((v) => v.dataUrl),
         });
         const newItem = createAlbumItem({
           id: itemId,
@@ -330,6 +386,8 @@ export default function App() {
           processingProgress: job.progress,
           syncedWithServer: true,
         });
+        newItem.ownerId = currentUser?.id;
+        newItem.serverCutoutApplied = form.serverCutoutApplied;
         setItems((prev) => [newItem, ...prev]);
         setJobsById((prev) => ({ ...prev, [job.id]: job }));
         await dbPutItem(newItem);
@@ -338,7 +396,7 @@ export default function App() {
         setScreen('processing');
         return;
       } catch {
-        // Fall through to demo simulation / local fallback if server request failed
+        // Fall through to demo simulation if request fails
       }
     }
 
@@ -373,6 +431,31 @@ export default function App() {
     await dbPutItem(newItem);
     setActiveProcessingItemId(newItem.id);
     setDraft(null);
+    setScreen('processing');
+  };
+
+  const handleReconstructExistingItem = async (item: AlbumItem) => {
+    if (!serverHealth.reachable) return;
+    const { job } = await submitReconstructionJob({
+      itemId: item.id,
+      title: item.title,
+      note: item.note,
+      accentHex: item.accentHex ?? '#D96B43',
+      source: item.source,
+      frameDataUrls: item.views.map((v) => v.dataUrl),
+    });
+    const updated: AlbumItem = {
+      ...item,
+      status: 'processing',
+      jobId: job.id,
+      pipelineStage: job.stage,
+      processingProgress: job.progress,
+      syncedWithServer: true,
+    };
+    setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
+    setJobsById((prev) => ({ ...prev, [job.id]: job }));
+    await dbPutItem(updated);
+    setActiveProcessingItemId(item.id);
     setScreen('processing');
   };
 
@@ -435,6 +518,29 @@ export default function App() {
     await dbPutSupportTicket(ticket);
   };
 
+  const handleSpecialistRespond = async (
+    ticketId: string,
+    payload: { status: SupportTicketStatus; response: string },
+  ) => {
+    const updated = await respondSupportTicketOnServer(ticketId, payload);
+    if (updated) {
+      setTickets((prev) => prev.map((t) => (t.id === ticketId ? updated : t)));
+      await dbPutSupportTicket(updated);
+    }
+  };
+
+  const handleAuthenticated = async (session: AuthSession) => {
+    setCurrentUser(session.user);
+    await syncFromServer();
+  };
+
+  const handleLogout = () => {
+    logoutUser();
+    setCurrentUser(null);
+    // Keep only local/seed items in view after logging out of server profile
+    setItems((prev) => prev.filter((item) => !item.ownerId));
+  };
+
   if (!isLoaded) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF8F5] px-6 text-center">
@@ -458,6 +564,7 @@ export default function App() {
           totalCount={items.length}
           searchQuery={searchQuery}
           serverHealth={serverHealth}
+          currentUser={currentUser}
           openTicketCount={openTicketCount}
           onSearchChange={setSearchQuery}
           onSelectItem={(item) => {
@@ -467,6 +574,7 @@ export default function App() {
           onOpenCapture={() => setAddModalOpen(true)}
           onOpenSupport={() => setSupportModalOpen(true)}
           onOpenServerStatus={() => setServerModalOpen(true)}
+          onOpenAuth={() => setAuthModalOpen(true)}
         />
       )}
 
@@ -516,12 +624,14 @@ export default function App() {
       {screen === 'viewer' && selectedItem && (
         <ViewerScreen
           item={selectedItem}
+          serverReachable={serverHealth.reachable}
           onBack={() => {
             setSelectedItemId(null);
             setScreen('gallery');
           }}
           onDelete={handleDeleteItem}
           onUpdateItem={handleUpdateItem}
+          onReconstruct3D={handleReconstructExistingItem}
           onOpenProcessing={
             selectedItem.jobId && jobsById[selectedItem.jobId]
               ? (it) => {
@@ -545,13 +655,24 @@ export default function App() {
         }}
       />
 
+      <AuthModal
+        isOpen={authModalOpen}
+        currentUser={currentUser}
+        serverReachable={serverHealth.reachable}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={handleAuthenticated}
+        onLogout={handleLogout}
+      />
+
       <SupportModal
         isOpen={supportModalOpen}
         items={items}
         tickets={tickets}
+        currentUser={currentUser}
         serverReachable={serverHealth.reachable}
         onClose={() => setSupportModalOpen(false)}
         onSubmitTicket={handleSubmitTicket}
+        onSpecialistRespond={handleSpecialistRespond}
       />
 
       <ServerStatusModal
@@ -561,7 +682,6 @@ export default function App() {
         onRefreshHealth={refreshHealth}
       />
 
-      {/* Notification toast when background 3D reconstruction finishes (IDEF0 A54) */}
       {readyToast && screen === 'gallery' && (
         <div
           role="status"

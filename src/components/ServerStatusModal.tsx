@@ -118,9 +118,15 @@ export const ServerStatusModal: React.FC<ServerStatusModalProps> = ({
                   </span>
                 </div>
                 <div className="mt-2 flex items-center justify-between">
-                  <span className="text-[#6E645B]">Конвейер:</span>
+                  <span className="text-[#6E645B]">Сегментация фона:</span>
                   <span className="font-medium text-[#231E1A]">
-                    {health.pipelineMode} ({health.gpuAvailable ? 'GPU активен' : 'CPU / Demo GLB'})
+                    {health.cutoutEngine || 'opencv_grabcut'}
+                  </span>
+                </div>
+                <div className="mt-2 flex items-center justify-between">
+                  <span className="text-[#6E645B]">3D-реконструкция:</span>
+                  <span className="font-medium text-[#231E1A]">
+                    {health.reconstructionEngine || health.pipelineMode} ({health.gpuAvailable ? 'GPU' : 'CPU'})
                   </span>
                 </div>
               </>
