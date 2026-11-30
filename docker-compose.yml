@@ -1,0 +1,51 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: album3d-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      PIPELINE_MODE: ${PIPELINE_MODE:-auto}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/album3d.db}
+      STORAGE_DIR: /app/data/storage
+      MIN_FRAMES_FOR_3D: ${MIN_FRAMES_FOR_3D:-6}
+      LAPLACIAN_MIN_VARIANCE: ${LAPLACIAN_MIN_VARIANCE:-28.0}
+      MESHROOM_DOCKER_IMAGE: ${MESHROOM_DOCKER_IMAGE:-alicevision/meshroom:2023.3.0-av3.2.0-centos7-cuda11.3.1}
+      MESHROOM_USE_GPU: ${MESHROOM_USE_GPU:-true}
+    volumes:
+      - album3d_data:/app/data
+      # Раскомментируйте для запуска контейнера alicevision/meshroom с хоста:
+      # - /var/run/docker.sock:/var/run/docker.sock
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: album3d-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+  # Опциональная БД PostgreSQL (активация: docker compose --profile postgres up -d)
+  postgres:
+    image: postgres:16-alpine
+    container_name: album3d-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: album3d
+      POSTGRES_USER: album
+      POSTGRES_PASSWORD: album_password
+    volumes:
+      - album3d_pg:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+volumes:
+  album3d_data:
+  album3d_pg:
