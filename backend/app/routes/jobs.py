@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from ..auth import get_optional_user
 from ..pipeline.background_cutout import segment_foreground_rgba
 from ..schemas import JobSchema, JobSubmitResponse
-from ..worker import QueuedTask
+from ..worker import QUALITY_PRESETS, QueuedTask
 
 router = APIRouter(prefix="/api", tags=["jobs"])
 
@@ -61,6 +61,7 @@ async def submit_reconstruction_job(
     note: Annotated[str, Form()] = "",
     accent_hex: Annotated[str, Form()] = "#D96B43",
     source: Annotated[str, Form()] = "camera",
+    quality_preset: Annotated[str, Form()] = "standard",
     item_id: Annotated[str | None, Form()] = None,
     video: Annotated[UploadFile | None, File()] = None,
     frames: Annotated[list[UploadFile] | None, File()] = None,
@@ -76,6 +77,7 @@ async def submit_reconstruction_job(
             detail="Не передано ни видео, ни набор кадров для реконструкции.",
         )
 
+    preset_key = quality_preset if quality_preset in QUALITY_PRESETS else "standard"
     resolved_item_id = (item_id or "").strip() or f"item-{uuid.uuid4().hex[:10]}"
     job_id = f"job-{uuid.uuid4().hex[:10]}"
     work_dir = settings.storage_dir / "jobs" / job_id
@@ -114,6 +116,7 @@ async def submit_reconstruction_job(
         user_id=user_id,
         accent_hex=accent_hex.strip() or "#D96B43",
         work_dir=work_dir,
+        quality_preset=preset_key,
     )
     queue_pos = worker.enqueue(task)
     job_row = db.create_job(
@@ -122,6 +125,7 @@ async def submit_reconstruction_job(
         work_dir=str(work_dir),
         queue_position=queue_pos,
         user_id=user_id,
+        quality_preset=preset_key,
     )
 
     return JobSubmitResponse(

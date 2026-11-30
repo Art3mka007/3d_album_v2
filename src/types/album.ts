@@ -308,3 +308,7 @@ export type AppScreen = 'gallery' | 'capture' | 'processing' | 'save' | 'viewer'
 export type CameraPreset = 'front' | 'right' | 'back' | 'left' | 'top';
 
 export type ViewerDisplayMode = '2.5d' | '3d';
+
+export type ReconstructionQualityPreset = 'fast' | 'standard' | 'high';
+
+export type LightingPreset = 'museum' | 'bright';

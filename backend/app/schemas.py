@@ -54,6 +54,7 @@ class JobSchema(BaseModel):
     progress: int
     queue_position: int
     stage_label: str
+    quality_preset: str = "standard"
     glb_url: str | None = None
     cutout_urls: list[str] = Field(default_factory=list)
     issues: list[QualityIssueSchema] = Field(default_factory=list)

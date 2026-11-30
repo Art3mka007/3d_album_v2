@@ -7,11 +7,14 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Download,
   Glasses,
   Layers,
   MoveHorizontal,
   Pencil,
+  RotateCcw,
   Server,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,6 +22,7 @@ import {
   PODIUM_THEMES,
   type AlbumItem,
   type CameraPreset,
+  type LightingPreset,
   type ViewerDisplayMode,
 } from '../types/album';
 import {
@@ -26,6 +30,7 @@ import {
   getStatusBadgeMeta,
   resolveItemStatus,
 } from '../utils/albumStorage';
+import { resolveApiAssetUrl } from '../utils/apiClient';
 import { ShowcaseStage } from './ShowcaseStage';
 import { ViewerCanvas } from '../three/ViewerCanvas';
 
@@ -67,6 +72,8 @@ export const ViewerScreen: React.FC<ViewerScreenProps> = ({
     status === 'ready_3d' && hasRealGlb ? '3d' : '2.5d',
   );
   const [gyroEnabled, setGyroEnabled] = useState(false);
+  const [lightingPreset, setLightingPreset] = useState<LightingPreset>('museum');
+  const [resetCameraVersion, setResetCameraVersion] = useState(0);
   const [vrStereoMode, setVrStereoMode] = useState(false);
   const [webXrSupported, setWebXrSupported] = useState(false);
   const [webXrActive, setWebXrActive] = useState(false);
@@ -201,23 +208,51 @@ export const ViewerScreen: React.FC<ViewerScreenProps> = ({
           </button>
         </div>
 
-        {/* 3D Controls: VR / WebXR + Gyroscope */}
+        {/* 3D Controls: Reset Camera + Lighting + Gyroscope + VR/WebXR */}
         <div className="flex items-center gap-1.5">
-          {displayMode === '3d' && (
-            <button
-              type="button"
-              onClick={() => setGyroEnabled((v) => !v)}
-              aria-pressed={gyroEnabled}
-              title="Управление наклоном устройства"
-              className={`flex min-h-[40px] items-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
-                gyroEnabled
-                  ? 'bg-[#6F8B58] text-white'
-                  : 'bg-white text-[#5E544C] hover:bg-[#FAF8F5]'
-              }`}
-            >
-              <Compass className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Гироскоп</span>
-            </button>
+          {displayMode === '3d' && (hasRealGlb || isSeedProcedural) && (
+            <>
+              <button
+                type="button"
+                onClick={() => setResetCameraVersion((v) => v + 1)}
+                title="Сбросить ракурс камеры"
+                aria-label="Сбросить ракурс камеры"
+                className="flex min-h-[40px] items-center gap-1 rounded-2xl bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5E544C] shadow-sm transition-colors hover:bg-[#FAF8F5]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setLightingPreset((prev) => (prev === 'museum' ? 'bright' : 'museum'))
+                }
+                title={lightingPreset === 'museum' ? 'Тёплый свет музея' : 'Яркий студийный свет'}
+                aria-label="Переключить студийное освещение"
+                className={`flex min-h-[40px] items-center gap-1 rounded-2xl px-2.5 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
+                  lightingPreset === 'bright'
+                    ? 'bg-[#C9965B] text-white'
+                    : 'bg-white text-[#5E544C] hover:bg-[#FAF8F5]'
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setGyroEnabled((v) => !v)}
+                aria-pressed={gyroEnabled}
+                title="Управление наклоном устройства"
+                className={`flex min-h-[40px] items-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors ${
+                  gyroEnabled
+                    ? 'bg-[#6F8B58] text-white'
+                    : 'bg-white text-[#5E544C] hover:bg-[#FAF8F5]'
+                }`}
+              >
+                <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Гироскоп</span>
+              </button>
+            </>
           )}
 
           <button
@@ -295,6 +330,8 @@ export const ViewerScreen: React.FC<ViewerScreenProps> = ({
               item={item}
               gyroEnabled={gyroEnabled}
               vrMode={vrStereoMode}
+              lightingPreset={lightingPreset}
+              resetCameraVersion={resetCameraVersion}
               webXrRequestVersion={webXrRequestVersion}
               onWebXrSupportChange={setWebXrSupported}
               onWebXrActiveChange={setWebXrActive}
@@ -527,7 +564,17 @@ export const ViewerScreen: React.FC<ViewerScreenProps> = ({
                   )}
 
                   {!confirmDelete ? (
-                    <div className="flex items-center justify-end pt-1">
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      {hasRealGlb && item.glbUrl && (
+                        <a
+                          href={resolveApiAssetUrl(item.glbUrl)}
+                          download={`${item.title.replace(/[^\wа-яА-ЯёЁ-]+/g, '_') || 'model'}.glb`}
+                          className="flex min-h-[44px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl border border-[#CFE0C2] bg-[#EEF5E9] px-4 py-2.5 text-sm font-medium text-[#3F5A2B] transition-colors hover:bg-[#E1EED8] sm:w-auto"
+                        >
+                          <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>Скачать .glb</span>
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => setConfirmDelete(true)}

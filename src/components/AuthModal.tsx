@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { CheckCircle2, LogIn, LogOut, ShieldCheck, UserPlus, X } from 'lucide-react';
+import { CheckCircle2, LogIn, LogOut, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
 import type { AuthSession, UserProfile } from '../types/album';
-import { loginUser, registerUser } from '../utils/apiClient';
+import { deleteCurrentAccount, loginUser, registerUser } from '../utils/apiClient';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -10,6 +10,7 @@ interface AuthModalProps {
   onClose: () => void;
   onAuthenticated: (session: AuthSession) => void;
   onLogout: () => void;
+  onAccountDeleted: () => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -19,6 +20,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onAuthenticated,
   onLogout,
+  onAccountDeleted,
 }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
@@ -27,6 +29,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [consent152fz, setConsent152fz] = useState(true);
   const [showSupportField, setShowSupportField] = useState(false);
   const [supportCode, setSupportCode] = useState('');
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -137,14 +140,63 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setConfirmDeleteAccount(false);
                   onLogout();
                   onClose();
                 }}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-4 py-2 text-sm font-semibold text-[#B84A32] hover:bg-[#FDF0EC]"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-[#E6DFD5] bg-white px-4 py-2 text-sm font-semibold text-[#231E1A] hover:bg-[#F3EDE4]"
               >
                 <LogOut className="h-4 w-4" aria-hidden="true" />
                 <span>Выйти из профиля</span>
               </button>
+
+              {!confirmDeleteAccount ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAccount(true)}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-2xl border border-[#F0CFC4] bg-[#FDF6F3] px-4 py-2 text-xs font-semibold text-[#B84A32] hover:bg-[#FDF0EC]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Удалить аккаунт и данные (152-ФЗ)</span>
+                </button>
+              ) : (
+                <div className="rounded-2xl border border-[#E7B5A7] bg-[#FDF0EC] p-3.5 text-xs">
+                  <p className="font-semibold text-[#A63A22]">
+                    Безвозвратно удалить профиль, все 3D-модели и обращения на сервере?
+                  </p>
+                  {error && <p className="mt-1 font-medium text-[#B84A32]">{error}</p>}
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteAccount(false)}
+                      className="min-h-[38px] flex-1 rounded-xl border border-[#E6DFD5] bg-white px-3 font-semibold text-[#231E1A]"
+                    >
+                      Отмена
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={async () => {
+                        setLoading(true);
+                        setError('');
+                        try {
+                          await deleteCurrentAccount();
+                          setConfirmDeleteAccount(false);
+                          onAccountDeleted();
+                          onClose();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Не удалось удалить аккаунт');
+                        } finally {
+                          setLoading(false);
+                        }
+                      }}
+                      className="min-h-[38px] flex-1 rounded-xl bg-[#B84A32] px-3 font-semibold text-white hover:bg-[#9E3C26] disabled:opacity-60"
+                    >
+                      {loading ? 'Удаление...' : 'Подтвердить'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <>

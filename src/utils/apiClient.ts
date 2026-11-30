@@ -5,6 +5,7 @@ import {
   type CapturedViewFrame,
   type QualityIssue,
   type ReconstructionJob,
+  type ReconstructionQualityPreset,
   type ServerHealthInfo,
   type SupportTicket,
   type SupportTicketCategory,
@@ -207,6 +208,15 @@ export function logoutUser(): void {
   saveAuthSession(null);
 }
 
+export async function deleteCurrentAccount(): Promise<void> {
+  await fetchJsonWithTimeout<{ deleted: boolean }>(
+    '/api/auth/me',
+    { method: 'DELETE' },
+    10000,
+  );
+  saveAuthSession(null);
+}
+
 export async function checkServerHealth(): Promise<ServerHealthInfo> {
   const checkedAt = new Date().toISOString();
   try {
@@ -378,6 +388,7 @@ export async function submitReconstructionJob(params: {
   note: string;
   accentHex: string;
   source: AlbumItem['source'];
+  qualityPreset?: ReconstructionQualityPreset;
   videoFile?: File;
   photoFiles?: File[];
   frameDataUrls?: string[];
@@ -388,6 +399,7 @@ export async function submitReconstructionJob(params: {
   form.append('note', params.note);
   form.append('accent_hex', params.accentHex);
   form.append('source', params.source);
+  form.append('quality_preset', params.qualityPreset ?? 'standard');
 
   if (params.videoFile) {
     form.append('video', params.videoFile, params.videoFile.name);
@@ -419,6 +431,32 @@ export async function submitReconstructionJob(params: {
 export async function fetchJobStatus(jobId: string): Promise<ReconstructionJob> {
   const dto = await fetchJsonWithTimeout<BackendJobDto>(`/api/jobs/${encodeURIComponent(jobId)}`);
   return mapJobDto(dto);
+}
+
+export async function syncCreateLocalItemOnServer(params: {
+  itemId: string;
+  title: string;
+  note: string;
+  accentHex: string;
+  source: AlbumItem['source'];
+  frameDataUrls: string[];
+}): Promise<boolean> {
+  try {
+    const form = new FormData();
+    form.append('item_id', params.itemId);
+    form.append('title', params.title);
+    form.append('note', params.note);
+    form.append('accent_hex', params.accentHex);
+    form.append('source', params.source);
+    for (let i = 0; i < params.frameDataUrls.length; i++) {
+      const blob = await dataUrlToBlob(params.frameDataUrls[i]);
+      form.append('frames', blob, `view_${String(i).padStart(2, '0')}.png`);
+    }
+    await fetchJsonWithTimeout('/api/items', { method: 'POST', body: form }, 25000);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function syncUpdateItemOnServer(

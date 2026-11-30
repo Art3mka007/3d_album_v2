@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import type { AlbumItem } from '../types/album';
+import type { AlbumItem, LightingPreset } from '../types/album';
 import { resolveApiAssetUrl } from '../utils/apiClient';
 import { resolveCoverUrl } from '../utils/demoCovers';
 import {
@@ -16,6 +16,8 @@ interface ViewerCanvasProps {
   item: AlbumItem;
   gyroEnabled: boolean;
   vrMode: boolean;
+  lightingPreset?: LightingPreset;
+  resetCameraVersion?: number;
   webXrRequestVersion?: number;
   onWebXrSupportChange?: (supported: boolean) => void;
   onWebXrActiveChange?: (active: boolean) => void;
@@ -70,6 +72,8 @@ export const ViewerCanvas: React.FC<ViewerCanvasProps> = ({
   item,
   gyroEnabled,
   vrMode,
+  lightingPreset = 'museum',
+  resetCameraVersion = 0,
   webXrRequestVersion = 0,
   onWebXrSupportChange,
   onWebXrActiveChange,
@@ -79,6 +83,8 @@ export const ViewerCanvas: React.FC<ViewerCanvasProps> = ({
   const vrModeRef = useRef(vrMode);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const xrSessionRef = useRef<XRSession | null>(null);
+  const resetCameraFnRef = useRef<(() => void) | null>(null);
+  const applyLightingFnRef = useRef<((preset: LightingPreset) => void) | null>(null);
 
   const [contextLost, setContextLost] = useState(false);
   const [glbLoading, setGlbLoading] = useState(false);
@@ -127,6 +133,17 @@ export const ViewerCanvas: React.FC<ViewerCanvasProps> = ({
     vrModeRef.current = vrMode;
     requestRenderFnRef.current?.();
   }, [vrMode]);
+
+  useEffect(() => {
+    applyLightingFnRef.current?.(lightingPreset);
+    requestRenderFnRef.current?.();
+  }, [lightingPreset]);
+
+  useEffect(() => {
+    if (resetCameraVersion > 0) {
+      resetCameraFnRef.current?.();
+    }
+  }, [resetCameraVersion]);
 
   // Handle explicit WebXR immersive-vr session toggle
   useEffect(() => {
@@ -234,7 +251,7 @@ export const ViewerCanvas: React.FC<ViewerCanvasProps> = ({
     const initialDist = computeIdealDistance(width, height, vrModeRef.current);
     const initialDir = new THREE.Vector3(0.54, 0.34, 0.77).normalize();
     const targetY = width < height ? 0.25 : 0.48;
-    camera.position.copy(initialDir.multiplyScalar(initialDist)).add(new THREE.Vector3(0, targetY, 0));
+    camera.position.copy(initialDir.clone().multiplyScalar(initialDist)).add(new THREE.Vector3(0, targetY, 0));
 
     const stereoCamera = new THREE.StereoCamera();
     stereoCamera.eyeSep = 0.064;
@@ -259,6 +276,30 @@ export const ViewerCanvas: React.FC<ViewerCanvasProps> = ({
     const rimLight = new THREE.DirectionalLight(0xffdec8, 0.85);
     rimLight.position.set(-3.0, 2.5, -3.2);
     scene.add(rimLight);
+
+    const applyLighting = (preset: LightingPreset) => {
+      if (preset === 'bright') {
+        scene.background = new THREE.Color('#FAF8F5');
+        scene.fog = new THREE.Fog('#FAF8F5', 9, 22);
+        hemiLight.intensity = 1.35;
+        keyLight.color.setHex(0xffffff);
+        keyLight.intensity = 2.5;
+        rimLight.color.setHex(0xe8f1ff);
+        rimLight.intensity = 1.1;
+        renderer.toneMappingExposure = 1.2;
+      } else {
+        scene.background = new THREE.Color('#F3EDE4');
+        scene.fog = new THREE.Fog('#F3EDE4', 9, 22);
+        hemiLight.intensity = 0.95;
+        keyLight.color.setHex(0xfff4e4);
+        keyLight.intensity = 2.1;
+        rimLight.color.setHex(0xffdec8);
+        rimLight.intensity = 0.85;
+        renderer.toneMappingExposure = 1.08;
+      }
+    };
+    applyLightingFnRef.current = applyLighting;
+    applyLighting(lightingPreset);
 
     const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
     const shadowDisc = buildContactShadowDisc(maxAnisotropy);
@@ -481,6 +522,16 @@ export const ViewerCanvas: React.FC<ViewerCanvasProps> = ({
     }
 
     requestRenderFnRef.current = requestRender;
+    resetCameraFnRef.current = () => {
+      const w = container?.clientWidth || window.innerWidth;
+      const h = container?.clientHeight || window.innerHeight;
+      const dist = computeIdealDistance(w, h, vrModeRef.current);
+      const ty = w < h ? 0.25 : 0.48;
+      controls.target.set(0, ty, 0);
+      camera.position.copy(initialDir.clone().multiplyScalar(dist)).add(new THREE.Vector3(0, ty, 0));
+      controls.update();
+      requestRender();
+    };
 
     let gpuIdleTimer = 0;
     const onControlsChange = () => {
@@ -544,6 +595,8 @@ export const ViewerCanvas: React.FC<ViewerCanvasProps> = ({
     return () => {
       disposed = true;
       requestRenderFnRef.current = null;
+      resetCameraFnRef.current = null;
+      applyLightingFnRef.current = null;
       renderer.setAnimationLoop(null);
       if (xrSessionRef.current) {
         xrSessionRef.current.end().catch(() => {});

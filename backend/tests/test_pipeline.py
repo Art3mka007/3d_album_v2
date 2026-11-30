@@ -24,7 +24,7 @@ from app.pipeline.frame_extractor import extract_frames_a1
 from app.pipeline.glb_builder import build_mesh_glb
 from app.pipeline.quality_filter import filter_and_normalize_a2
 from app.pipeline.visual_hull import reconstruct_visual_hull_mesh
-from app.routes.auth import login, register
+from app.routes.auth import delete_me, login, register
 from app.routes.items import list_items, patch_item
 from app.routes.support import create_support_ticket, list_support_tickets, update_support_ticket
 from app.schemas import (
@@ -213,10 +213,35 @@ def test_auth_isolation_and_full_pipeline(tmp_path: Path) -> None:
         status="processing",
         job_id="job-u1",
     )
-    db.create_job(job_id="job-u1", item_id="item-u1", work_dir=str(work_dir), queue_position=1, user_id=reg_user.user.id)
-    worker.process_job_sync(
-        QueuedTask(job_id="job-u1", item_id="item-u1", user_id=reg_user.user.id, accent_hex="#D96B43", work_dir=work_dir)
+    db.create_job(
+        job_id="job-u1",
+        item_id="item-u1",
+        work_dir=str(work_dir),
+        queue_position=1,
+        user_id=reg_user.user.id,
+        quality_preset="fast",
     )
+    worker.process_job_sync(
+        QueuedTask(
+            job_id="job-u1",
+            item_id="item-u1",
+            user_id=reg_user.user.id,
+            accent_hex="#D96B43",
+            work_dir=work_dir,
+            quality_preset="fast",
+        )
+    )
+
+    # Heavy intermediate directories cleaned up after publishing
+    assert not (work_dir / "raw").exists()
+    assert not (work_dir / "extracted").exists()
+
+    # Queue recovery test for interrupted jobs
+    work_dir_2 = storage_dir / "jobs" / "job-u2"
+    (work_dir_2 / "raw").mkdir(parents=True)
+    _make_object_photo(work_dir_2 / "raw" / "one.png")
+    db.create_job(job_id="job-u2", item_id="item-u1", work_dir=str(work_dir_2), queue_position=1, user_id=reg_user.user.id)
+    assert worker.recover_unfinished_jobs() == 1
 
     owner_items = list_items(fake_req, user=user_row)  # type: ignore[arg-type]
     other_items = list_items(fake_req, user=other_row)  # type: ignore[arg-type]
@@ -250,3 +275,10 @@ def test_auth_isolation_and_full_pipeline(tmp_path: Path) -> None:
         user=sup_row,
     )
     assert resolved.status == "resolved"
+
+    # 5. 152-FZ full account & media deletion
+    del_res = delete_me(fake_req, user=user_row)  # type: ignore[arg-type]
+    assert del_res["deleted"] is True
+    assert db.get_user_by_id(reg_user.user.id) is None
+    assert not (storage_dir / "models" / "item-u1.glb").exists()
+    assert not (storage_dir / "items" / "item-u1").exists()

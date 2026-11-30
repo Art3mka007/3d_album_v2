@@ -22,6 +22,7 @@ import type {
   CapturedDraft,
   CapturedViewFrame,
   ReconstructionJob,
+  ReconstructionQualityPreset,
   ServerHealthInfo,
   SupportTicket,
   SupportTicketCategory,
@@ -46,6 +47,7 @@ import {
   respondSupportTicketOnServer,
   submitReconstructionJob,
   submitSupportTicketToServer,
+  syncCreateLocalItemOnServer,
   syncDeleteItemOnServer,
   syncUpdateItemOnServer,
 } from './utils/apiClient';
@@ -333,6 +335,7 @@ export default function App() {
     coverUrl: string;
     accentHex: string;
     targetMode: SaveTargetMode;
+    qualityPreset: ReconstructionQualityPreset;
     serverCutoutApplied: boolean;
   }) => {
     if (!draft) return;
@@ -340,6 +343,18 @@ export default function App() {
     const itemId = `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     if (form.targetMode === 'local_25d') {
+      const synced =
+        serverHealth.reachable && currentUser
+          ? await syncCreateLocalItemOnServer({
+              itemId,
+              title: form.title,
+              note: form.note,
+              accentHex: form.accentHex,
+              source: draft.source,
+              frameDataUrls: form.views.map((v) => v.dataUrl),
+            })
+          : false;
+
       const newItem = createAlbumItem({
         id: itemId,
         title: form.title,
@@ -350,7 +365,9 @@ export default function App() {
         accentHex: form.accentHex,
         status: 'local_25d',
         qualityIssues: draft.qualityReport?.issues,
+        syncedWithServer: synced,
       });
+      newItem.ownerId = synced ? currentUser?.id : undefined;
       newItem.serverCutoutApplied = form.serverCutoutApplied;
       setItems((prev) => [newItem, ...prev]);
       await dbPutItem(newItem);
@@ -367,6 +384,7 @@ export default function App() {
           note: form.note,
           accentHex: form.accentHex,
           source: draft.source,
+          qualityPreset: form.qualityPreset,
           videoFile: draft.rawVideoFile,
           photoFiles: draft.rawPhotoFiles,
           // Send raw unmangled frames so server GrabCut + Visual Hull runs at full fidelity
@@ -541,6 +559,16 @@ export default function App() {
     setItems((prev) => prev.filter((item) => !item.ownerId));
   };
 
+  const handleAccountDeleted = async () => {
+    const toRemove = items.filter((item) => item.ownerId || item.syncedWithServer);
+    for (const item of toRemove) {
+      await dbDeleteItem(item.id);
+    }
+    setCurrentUser(null);
+    setTickets([]);
+    setItems((prev) => prev.filter((item) => !item.ownerId && !item.syncedWithServer));
+  };
+
   if (!isLoaded) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF8F5] px-6 text-center">
@@ -662,6 +690,7 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
         onLogout={handleLogout}
+        onAccountDeleted={handleAccountDeleted}
       />
 
       <SupportModal

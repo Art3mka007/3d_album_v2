@@ -14,6 +14,7 @@ import {
   getPodiumTheme,
   type CapturedDraft,
   type CapturedViewFrame,
+  type ReconstructionQualityPreset,
   type ServerHealthInfo,
 } from '../types/album';
 import { requestServerCutout } from '../utils/apiClient';
@@ -33,6 +34,7 @@ interface SaveScreenProps {
     coverUrl: string;
     accentHex: string;
     targetMode: SaveTargetMode;
+    qualityPreset: ReconstructionQualityPreset;
     serverCutoutApplied: boolean;
   }) => void;
 }
@@ -50,6 +52,7 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
   const [targetMode, setTargetMode] = useState<SaveTargetMode>(
     serverHealth.reachable ? 'server_3d' : 'local_25d',
   );
+  const [qualityPreset, setQualityPreset] = useState<ReconstructionQualityPreset>('standard');
 
   const shouldAutoCutout = draft.source !== 'demo';
   const [cutoutFrames, setCutoutFrames] = useState<CapturedViewFrame[]>(draft.frames);
@@ -144,6 +147,7 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
       coverUrl: frontCutout,
       accentHex,
       targetMode,
+      qualityPreset,
       serverCutoutApplied,
     });
   };
@@ -396,6 +400,38 @@ export const SaveScreen: React.FC<SaveScreenProps> = ({
                 </div>
               </button>
             </div>
+
+            {targetMode === 'server_3d' && (
+              <div className="mt-3 rounded-2xl border border-[#E6DFD5] bg-[#FAF8F5] p-3">
+                <span className="block text-xs font-semibold text-[#231E1A]">
+                  Предпочтения реконструкции (IDEF0 A2/A3)
+                </span>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'fast' as const, label: 'Быстрая', hint: 'До 8 МБ · 768px' },
+                    { id: 'standard' as const, label: 'Стандарт', hint: 'До 15 МБ · 1024px' },
+                    { id: 'high' as const, label: 'Высокая', hint: 'До 25 МБ · 1280px' },
+                  ].map((opt) => {
+                    const active = qualityPreset === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setQualityPreset(opt.id)}
+                        className={`rounded-xl border px-2.5 py-2 text-left transition-colors ${
+                          active
+                            ? 'border-[#6F8B58] bg-white text-[#231E1A] shadow-xs'
+                            : 'border-[#E6DFD5] bg-white/60 text-[#6E645B] hover:bg-white'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{opt.label}</div>
+                        <div className="mt-0.5 text-[10px] text-[#8B7F74]">{opt.hint}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {formError && (

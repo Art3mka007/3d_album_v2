@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import shutil
 import uuid
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -96,3 +98,29 @@ def login(payload: LoginRequest, request: Request) -> AuthResponse:
 @router.get("/me", response_model=UserSchema)
 def me(user: dict[str, Any] = Depends(get_current_user)) -> UserSchema:
     return _to_user_schema(user)
+
+
+@router.delete("/me")
+def delete_me(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    """Deletes user profile, items, jobs, support tickets, and stored media files (152-FZ)."""
+    db = request.app.state.db
+    settings = request.app.state.settings
+    item_ids, work_dirs = db.delete_user_account_data(user["id"])
+
+    for item_id in item_ids:
+        glb_file = settings.storage_dir / "models" / f"{item_id}.glb"
+        if glb_file.exists():
+            glb_file.unlink(missing_ok=True)
+        item_dir = settings.storage_dir / "items" / item_id
+        if item_dir.exists():
+            shutil.rmtree(item_dir, ignore_errors=True)
+
+    for wd in work_dirs:
+        p = Path(wd)
+        if p.exists():
+            shutil.rmtree(p, ignore_errors=True)
+
+    return {"deleted": True}

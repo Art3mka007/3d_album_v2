@@ -15,6 +15,28 @@ from .pipeline.quality_filter import filter_and_normalize_a2
 from .pipeline.visual_hull import STANDARD_9_ANGLES
 
 
+QUALITY_PRESETS: dict[str, dict[str, float | int]] = {
+    "fast": {
+        "max_dim": 768,
+        "hull_res": 32,
+        "max_faces": 12000,
+        "max_glb_mb": 8.0,
+    },
+    "standard": {
+        "max_dim": 1024,
+        "hull_res": 48,
+        "max_faces": 25000,
+        "max_glb_mb": 15.0,
+    },
+    "high": {
+        "max_dim": 1280,
+        "hull_res": 60,
+        "max_faces": 45000,
+        "max_glb_mb": 25.0,
+    },
+}
+
+
 @dataclass(frozen=True)
 class QueuedTask:
     job_id: str
@@ -22,12 +44,14 @@ class QueuedTask:
     user_id: str | None
     accent_hex: str
     work_dir: Path
+    quality_preset: str = "standard"
 
 
 class SingleGpuWorker:
     """
     Single-threaded FIFO background queue worker.
     Guarantees strictly 1 reconstruction job executes at any time on a single-GPU host.
+    Recovers interrupted jobs on startup and cleans up heavy temporary frames after completion.
     """
 
     def __init__(self, *, settings: Settings, db: Database) -> None:
@@ -51,6 +75,45 @@ class SingleGpuWorker:
                 daemon=True,
             )
             self._thread.start()
+        self.recover_unfinished_jobs()
+
+    def recover_unfinished_jobs(self) -> int:
+        """Re-enqueues jobs interrupted by a server restart when raw materials still exist."""
+        recovered = 0
+        for row in self.db.list_unfinished_jobs():
+            work_dir = Path(row["work_dir"])
+            raw_dir = work_dir / "raw"
+            if raw_dir.exists() and any(raw_dir.iterdir()):
+                item = self.db.get_item(row["item_id"])
+                accent = item["accent_hex"] if item else "#D96B43"
+                pos = self.enqueue(
+                    QueuedTask(
+                        job_id=row["id"],
+                        item_id=row["item_id"],
+                        user_id=row.get("user_id"),
+                        accent_hex=accent,
+                        work_dir=work_dir,
+                        quality_preset=row.get("quality_preset") or "standard",
+                    )
+                )
+                self.db.update_job(
+                    row["id"],
+                    stage="queued",
+                    progress=5,
+                    queue_position=pos,
+                    stage_label="Восстановлено в очереди после перезапуска сервера...",
+                )
+                recovered += 1
+            else:
+                self.db.update_job(
+                    row["id"],
+                    stage="failed",
+                    progress=0,
+                    stage_label="Прервано перезапуском сервера",
+                    error_message="Исходные файлы задания не найдены после перезапуска.",
+                )
+                self.db.update_item_pipeline_result(row["item_id"], status="needs_reshoot")
+        return recovered
 
     def stop(self) -> None:
         with self._lock:
@@ -112,7 +175,13 @@ class SingleGpuWorker:
                 self._queue.task_done()
 
     def process_job_sync(self, task: QueuedTask) -> None:
-        """Executes A1 -> A2 (with server cutout) -> A3 (Meshroom / Visual Hull 3D) -> A4 -> A5."""
+        """Executes A1 -> A2 -> A3 -> A4 -> A5 sequentially and cleans temporary work files."""
+        preset = QUALITY_PRESETS.get(task.quality_preset, QUALITY_PRESETS["standard"])
+        max_dim = int(preset["max_dim"])
+        hull_res = int(preset["hull_res"])
+        max_faces = int(preset["max_faces"])
+        max_glb_mb = float(preset["max_glb_mb"])
+
         raw_dir = task.work_dir / "raw"
         extracted_dir = task.work_dir / "extracted"
         prepared_dir = task.work_dir / "prepared"
@@ -165,7 +234,9 @@ class SingleGpuWorker:
             cutout_dir=cutout_dir,
             min_sharpness_variance=self.settings.laplacian_min_variance,
             min_required_frames=self.settings.min_frames_for_3d,
-            max_dim=self.settings.normalized_max_dim,
+            max_dim=min(max_dim, self.settings.normalized_max_dim)
+            if task.quality_preset == "fast"
+            else max_dim,
         )
         if not a2.ok:
             self.db.update_job(
@@ -183,7 +254,6 @@ class SingleGpuWorker:
             )
             return
 
-        # Publish up to 9 evenly sampled server-cutout views for crisp 2.5D showcase & sync
         published_views, cutout_urls = _publish_cutout_views(
             cutout_paths=a2.cutout_frames,
             dest_dir=item_views_dir,
@@ -206,7 +276,9 @@ class SingleGpuWorker:
             docker_image=self.settings.meshroom_docker_image,
             use_gpu=self.settings.meshroom_use_gpu,
             timeout_sec=self.settings.meshroom_timeout_sec,
-            visual_hull_resolution=self.settings.visual_hull_resolution,
+            visual_hull_resolution=min(hull_res, self.settings.visual_hull_resolution)
+            if self.settings.visual_hull_resolution < hull_res and task.quality_preset == "standard"
+            else hull_res,
         )
         if not a3.ok or a3.obj_path is None:
             self.db.update_job(
@@ -240,8 +312,8 @@ class SingleGpuWorker:
             output_glb=output_glb,
             visual_hull_mesh=a3.visual_hull_mesh,
             blender_bin=self.settings.blender_bin,
-            max_target_faces=self.settings.max_target_faces,
-            max_glb_size_mb=self.settings.max_glb_size_mb,
+            max_target_faces=max_faces,
+            max_glb_size_mb=max_glb_mb,
         )
         if not a4.ok or a4.glb_path is None:
             self.db.update_job(
@@ -279,6 +351,16 @@ class SingleGpuWorker:
             cutout_urls=cutout_urls,
             issues=[],
         )
+
+        # Clean up heavy raw/intermediate working directories once final .glb and views are published
+        _cleanup_job_intermediates(task.work_dir)
+
+
+def _cleanup_job_intermediates(work_dir: Path) -> None:
+    for subdir in ("raw", "extracted", "prepared", "cutouts", "meshroom"):
+        target = work_dir / subdir
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
 
 
 def _publish_cutout_views(

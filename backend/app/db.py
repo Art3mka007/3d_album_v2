@@ -98,6 +98,7 @@ class Database:
                     progress INTEGER NOT NULL DEFAULT 0,
                     queue_position INTEGER NOT NULL DEFAULT 0,
                     stage_label TEXT NOT NULL DEFAULT '',
+                    quality_preset TEXT NOT NULL DEFAULT 'standard',
                     glb_url TEXT,
                     cutout_urls_json TEXT NOT NULL DEFAULT '[]',
                     issues_json TEXT NOT NULL DEFAULT '[]',
@@ -137,6 +138,7 @@ class Database:
             ("album_items", "views_json", "ALTER TABLE album_items ADD COLUMN views_json TEXT NOT NULL DEFAULT '[]'"),
             ("reconstruction_jobs", "user_id", "ALTER TABLE reconstruction_jobs ADD COLUMN user_id TEXT"),
             ("reconstruction_jobs", "cutout_urls_json", "ALTER TABLE reconstruction_jobs ADD COLUMN cutout_urls_json TEXT NOT NULL DEFAULT '[]'"),
+            ("reconstruction_jobs", "quality_preset", "ALTER TABLE reconstruction_jobs ADD COLUMN quality_preset TEXT NOT NULL DEFAULT 'standard'"),
             ("support_tickets", "user_id", "ALTER TABLE support_tickets ADD COLUMN user_id TEXT"),
             ("support_tickets", "user_email", "ALTER TABLE support_tickets ADD COLUMN user_email TEXT"),
             ("support_tickets", "user_name", "ALTER TABLE support_tickets ADD COLUMN user_name TEXT"),
@@ -186,6 +188,23 @@ class Database:
             cur.execute(f"SELECT * FROM users WHERE id = {ph}", (user_id,))
             row = cur.fetchone()
             return self._row_to_user(dict(row)) if row else None
+
+    def delete_user_account_data(self, user_id: str) -> tuple[list[str], list[str]]:
+        """Deletes all user data per 152-FZ and returns (item_ids, job_work_dirs) for file cleanup."""
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT id FROM album_items WHERE user_id = {ph}", (user_id,))
+            item_ids = [str(r[0]) for r in cur.fetchall()]
+
+            cur.execute(f"SELECT work_dir FROM reconstruction_jobs WHERE user_id = {ph}", (user_id,))
+            work_dirs = [str(r[0]) for r in cur.fetchall()]
+
+            cur.execute(f"DELETE FROM support_tickets WHERE user_id = {ph}", (user_id,))
+            cur.execute(f"DELETE FROM reconstruction_jobs WHERE user_id = {ph}", (user_id,))
+            cur.execute(f"DELETE FROM album_items WHERE user_id = {ph}", (user_id,))
+            cur.execute(f"DELETE FROM users WHERE id = {ph}", (user_id,))
+        return item_ids, work_dirs
 
     # --- Album Items ---
     def upsert_item(
@@ -384,6 +403,7 @@ class Database:
         work_dir: str,
         queue_position: int,
         user_id: str | None = None,
+        quality_preset: str = "standard",
     ) -> dict[str, Any]:
         now = utc_now_iso()
         ph = self._ph()
@@ -392,8 +412,8 @@ class Database:
             cur.execute(
                 f"""
                 INSERT INTO reconstruction_jobs
-                (id, user_id, item_id, stage, progress, queue_position, stage_label, glb_url, cutout_urls_json, issues_json, error_message, work_dir, created_at, updated_at)
-                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, NULL, '[]', '[]', NULL, {ph}, {ph}, {ph})
+                (id, user_id, item_id, stage, progress, queue_position, stage_label, quality_preset, glb_url, cutout_urls_json, issues_json, error_message, work_dir, created_at, updated_at)
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, NULL, '[]', '[]', NULL, {ph}, {ph}, {ph})
                 """,
                 (
                     job_id,
@@ -403,6 +423,7 @@ class Database:
                     5,
                     queue_position,
                     "Задание в однопоточной очереди (1 GPU)...",
+                    quality_preset,
                     work_dir,
                     now,
                     now,
@@ -480,6 +501,18 @@ class Database:
             cur.execute(f"SELECT * FROM reconstruction_jobs WHERE id = {ph}", (job_id,))
             row = cur.fetchone()
             return self._row_to_job(dict(row)) if row else None
+
+    def list_unfinished_jobs(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT * FROM reconstruction_jobs
+                WHERE stage IN ('queued', 'extracting_frames', 'filtering_quality', 'reconstructing', 'optimizing_glb')
+                ORDER BY created_at ASC
+                """
+            )
+            return [self._row_to_job(dict(r)) for r in cur.fetchall()]
 
     # --- Support Tickets ---
     def create_support_ticket(
