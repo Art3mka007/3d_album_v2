@@ -11,14 +11,25 @@ services:
       PIPELINE_MODE: ${PIPELINE_MODE:-auto}
       DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/album3d.db}
       STORAGE_DIR: /app/data/storage
+      JWT_SECRET: ${JWT_SECRET:-}
+      TOKEN_TTL_HOURS: ${TOKEN_TTL_HOURS:-168}
+      SUPPORT_INVITE_CODE: ${SUPPORT_INVITE_CODE:-STANKIN-SUPPORT}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SUPPORT_NOTIFY_EMAIL: ${SUPPORT_NOTIFY_EMAIL:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       MIN_FRAMES_FOR_3D: ${MIN_FRAMES_FOR_3D:-6}
-      LAPLACIAN_MIN_VARIANCE: ${LAPLACIAN_MIN_VARIANCE:-28.0}
+      LAPLACIAN_MIN_VARIANCE: ${LAPLACIAN_MIN_VARIANCE:-24.0}
+      VISUAL_HULL_RESOLUTION: ${VISUAL_HULL_RESOLUTION:-48}
       MESHROOM_DOCKER_IMAGE: ${MESHROOM_DOCKER_IMAGE:-alicevision/meshroom:2023.3.0-av3.2.0-centos7-cuda11.3.1}
       MESHROOM_USE_GPU: ${MESHROOM_USE_GPU:-true}
+      MAX_TARGET_FACES: ${MAX_TARGET_FACES:-25000}
+      MAX_GLB_SIZE_MB: ${MAX_GLB_SIZE_MB:-15.0}
     volumes:
       - album3d_data:/app/data
-      # Раскомментируйте для запуска контейнера alicevision/meshroom с хоста:
-      # - /var/run/docker.sock:/var/run/docker.sock
 
   frontend:
     build:

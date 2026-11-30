@@ -5,6 +5,21 @@ import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
+_ENV_FILE = _BACKEND_DIR / ".env"
+if _ENV_FILE.exists():
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(_ENV_FILE, override=False)
+    except ImportError:
+        for _line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
+            _s = _line.strip()
+            if not _s or _s.startswith("#") or "=" not in _s:
+                continue
+            _k, _v = _s.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+
 
 def _resolve_jwt_secret() -> str:
     env_secret = os.getenv("JWT_SECRET", "").strip()
